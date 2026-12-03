@@ -80,14 +80,25 @@ or an error message.
 - One SMTP identity per account (the schema allows more later).
 - SMTP requires TLS. There is no plaintext or unverified-certificate option.
 - Gmail's `messages.insert` is used for the Sent copy with the existing
-  `gmail.modify` scope. Whether Gmail keeps a From address it doesn't know
-  as a Send-as alias must be checked once on a real account; if it doesn't,
-  the pending copy stays retryable but needs another route (such as IMAP
-  APPEND).
+  `gmail.modify` scope. Verified on a real account (2026-12-03): Gmail kept
+  the custom From, and the copy showed in Gmail's web Sent and in the app's
+  Sent. A failed insert stays retryable without sending again.
 - Saving a *draft* from an SMTP-only address still goes through Gmail's
   draft API, which may reject a From outside Gmail's Send-as list. Sending
-  itself does not depend on that.
+  itself does not depend on that; the draft case has not been checked on a
+  real account yet.
 - Attachments keep the existing 25 MB Gmail limit.
+
+## Tested
+
+On 2026-12-03, the x86_64 build ran on Intel macOS 15.6:
+
+- it launched and showed Gmail mail after signing in
+- a plain-text message and a message with an attachment were sent through
+  SMTP
+- the recipient received both
+- the SMTP server logged both submissions
+- Gmail's web Sent and the app's Sent showed the inserted copies
 
 ## Checks
 
