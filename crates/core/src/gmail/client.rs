@@ -537,14 +537,11 @@ impl GmailClient {
         if let Some(thread) = thread_id {
             metadata["threadId"] = serde_json::Value::String(thread.to_string());
         }
-        self.upload(
-            Method::POST,
-            "messages/insert",
-            &metadata,
-            raw,
-            Retry::OnlyUnsent,
-        )
-        .await
+        // `messages.insert` is a POST to the messages collection, not to a
+        // `/messages/insert` path: Google's upload URI is
+        // `/upload/gmail/v1/users/me/messages`.
+        self.upload(Method::POST, "messages", &metadata, raw, Retry::OnlyUnsent)
+            .await
     }
 
     /// `drafts.create`: saves a new draft (in `thread_id`'s conversation).

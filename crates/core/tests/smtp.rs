@@ -110,7 +110,7 @@ fn an_smtp_identity_that_matches_the_account_marks_the_primary() {
 async fn insert_sent_is_a_sent_message_in_the_thread() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/upload/gmail/v1/users/me/messages/insert"))
+        .and(path("/upload/gmail/v1/users/me/messages"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({ "id": "sent1", "threadId": "t1", "labelIds": ["SENT"] }),
         ))
@@ -125,7 +125,7 @@ async fn insert_sent_is_a_sent_message_in_the_thread() {
     let requests = server.received_requests().await.unwrap();
     let insert = requests
         .iter()
-        .find(|r| r.url.path().ends_with("/messages/insert"))
+        .find(|r| r.url.path().ends_with("/messages"))
         .unwrap();
     let (meta, got) = uploaded(insert);
     assert_eq!(meta["labelIds"], serde_json::json!(["SENT"]));
@@ -137,7 +137,7 @@ async fn insert_sent_is_a_sent_message_in_the_thread() {
 async fn a_failed_sent_copy_is_kept_for_a_retry_and_only_the_copy_retries() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
-        .and(path("/upload/gmail/v1/users/me/messages/insert"))
+        .and(path("/upload/gmail/v1/users/me/messages"))
         .respond_with(ResponseTemplate::new(200).set_body_json(
             serde_json::json!({ "id": "sent1", "threadId": "t1", "labelIds": ["SENT"] }),
         ))
@@ -164,7 +164,7 @@ async fn a_failed_sent_copy_is_kept_for_a_retry_and_only_the_copy_retries() {
     let requests = server.received_requests().await.unwrap();
     let insert = requests
         .iter()
-        .find(|r| r.url.path().ends_with("/messages/insert"))
+        .find(|r| r.url.path().ends_with("/messages"))
         .unwrap();
     let (meta, got) = uploaded(insert);
     assert_eq!(meta["labelIds"], serde_json::json!(["SENT"]));
