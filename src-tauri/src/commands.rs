@@ -1223,7 +1223,27 @@ pub async fn smtp_identity_save(
     if given.is_none() && (identity.id == 0 || smtp_password(&state, &identity)?.is_none()) {
         return Err(CoreError::Invalid("The SMTP password is required.".into()).into());
     }
-    let first_before = smtp::store::first_id(&state.db.conn(), identity.account_id)?;
+    // Check the row and the From address before touching the keychain: a
+    // rejected edit must not leave a new password with the old row.
+    let first_before = {
+        let conn = state.db.conn();
+        let first = smtp::store::first_id(&conn, identity.account_id)?;
+        if identity.id != 0 && smtp::store::get(&conn, identity.account_id, identity.id)?.is_none()
+        {
+            return Err(CoreError::NotFound("the SMTP address".into()).into());
+        }
+        if let Some(existing) =
+            smtp::store::for_email(&conn, identity.account_id, &identity.from_email)?
+        {
+            if existing.id != identity.id {
+                return Err(CoreError::Invalid(
+                    "That From address is already set up for this account.".into(),
+                )
+                .into());
+            }
+        }
+        first
+    };
     // For an edit, store the new password before the row so a failed save
     // never leaves the new server/user with the old password.
     if identity.id != 0 {
