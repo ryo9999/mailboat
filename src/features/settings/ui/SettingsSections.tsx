@@ -53,6 +53,7 @@ import {
   withTint,
 } from "../model/appearance";
 import { Button, ChoiceGrid, Group, Row, Segmented, Slider, Swatches, Toggle } from "./controls";
+import { SmtpAccountRows } from "./SmtpAccount";
 import { InboxCategoriesGroup } from "./InboxCategoriesGroup";
 import { SCREENSAVERS } from "../../screensaver/model/catalog";
 import {
@@ -430,12 +431,14 @@ function AccountGroup({
                   <span className="text-content/75">{a.email}</span>
                   {a.name && <span>{a.name}</span>}
                   {a.isDefault && addresses.length > 1 && <Tag>Default</Tag>}
+                  {a.viaSmtp && <Tag>SMTP</Tag>}
                   {a.signature?.trim() && <Tag>Signature</Tag>}
                 </li>
               ))}
             </ul>
             <p className="mt-2">
-              Addresses are changed in Gmail; signatures in Settings → Signatures.
+              Gmail addresses are changed in Gmail; the SMTP address in its row below. Signatures
+              are in Settings → Signatures.
             </p>
           </>
         }
@@ -454,6 +457,7 @@ function AccountGroup({
           Open in Gmail
         </Button>
       </Row>
+      <SmtpAccountRows account={account} />
       {outsideRule?.workspace && (
         <Row
           label="Warn about outside recipients"

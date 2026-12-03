@@ -279,21 +279,13 @@ export const CLAIMS: Claim[] = [
     lines: ["remote_images: RemoteImages::Load,", "image_prefetch: true,"],
   },
   {
-    says: [
-      "When it starts and about once a day, the app fetches one small file from <site>, which passes it on to GitHub, so both see your IP address.",
-    ],
+    // The fork removed the official update server so an upstream release
+    // can't replace it. The check below also requires the address list to
+    // stay empty.
+    says: ["This fork doesn't check for updates."],
     file: SETTINGS_RS,
     item: APP_DEFAULT,
-    lines: ["auto_check_updates: true,"],
-  },
-  {
-    // The "about once a day" is this constant, not the on/off setting above.
-    says: [
-      "When it starts and about once a day, the app fetches one small file from <site>, which passes it on to GitHub, so both see your IP address.",
-    ],
-    file: UPDATES_RS,
-    item: "",
-    lines: ["const LOOK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);"],
+    lines: ["auto_check_updates: false,"],
   },
   {
     says: ["Nothing goes to Claude or ChatGPT unless you choose one in Settings → AI."],
@@ -443,7 +435,12 @@ export function claimProblems(policyHtml: string, sources: Record<string, string
     if (!reported.has(problem)) problems.push(problem);
     reported.add(problem);
   };
-  if (host === undefined) {
+  // A policy sentence may name the updater's host. A fork with no updater
+  // (endpoints empty) has none, and only fails if a claim still asks for it.
+  const needsHost = CLAIMS.some((claim) =>
+    claim.says.some((sentence) => sentence.includes("<site>")),
+  );
+  if (needsHost && host === undefined) {
     report(
       `${TAURI_CONF}: can't read the updater's address, which the policy's address must match`,
     );
@@ -639,7 +636,7 @@ export const BEHAVIORS: Behavior[] = [
         file: TOKENS_RS,
         item: "pub fn remove_account(",
         exact:
-          "pub fn remove_account(db:&crate::db::Db,secrets:&dyn SecretStore,account:crate::model::AccountId,images_dir:&std::path::Path,)->Result<()>{let sub=crate::db::accounts::google_sub(&db.conn(),account)?;crate::mail::prefetch::remove_account_images(images_dir,account)?;secrets.delete(&refresh_token_key(&sub))?;crate::db::accounts::remove(&db.conn(),account)}",
+          "pub fn remove_account(db:&crate::db::Db,secrets:&dyn SecretStore,account:crate::model::AccountId,images_dir:&std::path::Path,)->Result<()>{let sub=crate::db::accounts::google_sub(&db.conn(),account)?;crate::mail::prefetch::remove_account_images(images_dir,account)?;secrets.delete(&refresh_token_key(&sub))?;secrets.delete(&crate::smtp::password_key(account))?;crate::db::accounts::remove(&db.conn(),account)}",
       },
       // Whole: which accounts ask Google to end access is decided here.
       {
@@ -651,33 +648,26 @@ export const BEHAVIORS: Behavior[] = [
     ],
   },
   {
-    // The updater plugin fills `{{current_version}}`, `{{target}}`, `{{arch}}`
-    // and `{{bundle_type}}` into its address; with none there, and no headers
-    // added here, only its own user agent goes with the request.
-    says: ["The version you run and your kind of computer aren't sent."],
+    // This fork leaves the updater's address list empty, so a release from
+    // the upstream project can never replace it. Upstream fixes come
+    // through Git, then a new build.
+    says: ["This fork doesn't check for updates."],
     code: [
       {
         file: UPDATES_RS,
         item: "async fn look(",
         exact:
-          'async fn look(app:&AppHandle)->Result<Option<Update>,CoreError>{ensure_enabled(app)?;let mut builder=app.updater_builder().timeout(REQUEST_TIMEOUT);if channel(app)==UpdateChannel::Beta{let url=stable_endpoint().and_then(|stable|beta_endpoint(&stable)).and_then(|beta|beta.parse().ok()).ok_or_else(||CoreError::Other("The update failed.".into()))?;builder=builder.endpoints(vec![url]).map_err(friendly)?;}let updater=builder.build().map_err(friendly)?;updater.check().await.map_err(friendly)}',
-      },
-      {
-        file: UPDATES_RS,
-        item: "fn beta_endpoint(",
-        exact:
-          'fn beta_endpoint(stable:&str)->Option<String>{let(folder,file)=stable.rsplit_once(\'/\')?;stable.starts_with("https://").then(||format!("{folder}/beta/{file}"))}',
+          'async fn look(app:&AppHandle)->Result<Option<Update>,CoreError>{ensure_enabled(app)?;let stable=stable_endpoint().ok_or_else(||{CoreError::Other("".into(),)})?;let mut builder=app.updater_builder().timeout(REQUEST_TIMEOUT);let address=if channel(app)==UpdateChannel::Beta{beta_endpoint(&stable).ok_or_else(||CoreError::Other("The update failed.".into()))?}else{stable};let url=address.parse().map_err(|_|CoreError::Other("The update failed.".into()))?;builder=builder.endpoints(vec![url]).map_err(friendly)?;let updater=builder.build().map_err(friendly)?;updater.check().await.map_err(friendly)}',
       },
     ],
     check: (sources) => {
       const endpoints = updaterEndpoints(sources[TAURI_CONF]);
-      if (endpoints === undefined || endpoints.length === 0) {
-        return `${TAURI_CONF}: can't read the updater's addresses, which the policy says carry nothing about the computer`;
+      if (endpoints === undefined) {
+        return `${TAURI_CONF}: can't read the updater's addresses`;
       }
-      const filled = endpoints.find((e) => /\{\{|%7B%7B/i.test(e));
-      return filled === undefined
+      return endpoints.length === 0
         ? undefined
-        : `the policy says the version and kind of computer aren't sent, but the updater's address ${filled} has a placeholder the updater fills in`;
+        : `${TAURI_CONF}: this fork's updater has an address; it must stay empty so an official update can't replace the fork`;
     },
   },
 ];

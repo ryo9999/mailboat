@@ -27,7 +27,7 @@
     "read": [],
     "drafts": []
   },
-  "autoCheckUpdates": true,
+  "autoCheckUpdates": false,
   "updateChannel": "stable",
   "inboxCategories": []
 }

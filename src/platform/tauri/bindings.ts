@@ -212,6 +212,35 @@ export const commands = {
 	 */
 	identitiesList: () => typedError<Identity[], AppError>(__TAURI_INVOKE("identities_list")),
 	/**
+	 *  One account's SMTP identity (if set) and whether its password is in the
+	 *  keychain. The password itself never crosses IPC.
+	 */
+	smtpSettingsGet: (accountId: AccountId) => typedError<SmtpSettings, AppError>(__TAURI_INVOKE("smtp_settings_get", { accountId })),
+	/**
+	 *  Saves an account's SMTP identity. A `password` replaces the keychain
+	 *  entry; when it is absent, the existing one is kept (and is required).
+	 */
+	smtpSettingsSave: (identity: SmtpIdentity, password: string | null) => typedError<SmtpSettings, AppError>(__TAURI_INVOKE("smtp_settings_save", { identity, password })),
+	/**
+	 *  Removes an account's SMTP identity and its keychain password. Sending
+	 *  falls back to Gmail.
+	 */
+	smtpSettingsDelete: (accountId: AccountId) => typedError<null, AppError>(__TAURI_INVOKE("smtp_settings_delete", { accountId })),
+	/**
+	 *  Opens a TLS connection, signs in and runs NOOP, without sending mail.
+	 *  `password` is the form's unsaved value; empty uses the keychain's.
+	 */
+	smtpTest: (identity: SmtpIdentity, password: string | null) => typedError<null, AppError>(__TAURI_INVOKE("smtp_test", { identity, password })),
+	/**  SMTP-sent messages Gmail hasn't taken into Sent yet, newest first. */
+	pendingSentList: (accountId: AccountId) => typedError<PendingSent[], AppError>(__TAURI_INVOKE("pending_sent_list", { accountId })),
+	/**
+	 *  Tries the Gmail Sent insert again for one pending message. Nothing is
+	 *  sent through SMTP a second time.
+	 */
+	pendingSentRetry: (accountId: AccountId, id: number) => typedError<number | null, AppError>(__TAURI_INVOKE("pending_sent_retry", { accountId, id })),
+	/**  Forgets one pending Sent copy without inserting it. */
+	pendingSentDiscard: (accountId: AccountId, id: number) => typedError<boolean, AppError>(__TAURI_INVOKE("pending_sent_discard", { accountId, id })),
+	/**
 	 *  Everyone compose can suggest in To/Cc/Bcc, best first, from cached
 	 *  mail of every account. The UI filters it as you type.
 	 */
@@ -279,10 +308,10 @@ export const commands = {
 	 */
 	replySource: (messageId: MessageId) => typedError<ReplySource, AppError>(__TAURI_INVOKE("reply_source", { messageId })),
 	/**
-	 *  Sends a message with the From account's Gmail and returns the
-	 *  conversation it's in (already cached, so it shows at once).
+	 *  Sends a message with the From account's Gmail, or with the account's
+	 *  SMTP identity when From is that address, and returns what happened.
 	 */
-	messageSend: (message: OutgoingMessage) => typedError<number | null, AppError>(__TAURI_INVOKE("message_send", { message })),
+	messageSend: (message: OutgoingMessage) => typedError<SendOutcome, AppError>(__TAURI_INVOKE("message_send", { message })),
 	/**
 	 *  Saves a message being written as a Gmail draft (creating it the first
 	 *  time, replacing it after) and returns its local draft ID.
@@ -1110,6 +1139,16 @@ export type EmptiedSpam = {
 	failed: number,
 };
 
+/**  How the SMTP connection is protected. Plaintext is not offered. */
+export type Encryption = 
+/**  TLS from the first byte (submission port 465). */
+"implicitTls" | 
+/**
+ *  A plain connection upgraded with STARTTLS before authenticating or
+ *  sending anything (submission port 587).
+ */
+"startTls";
+
 /**  What a field holds, which decides how it's asked for. */
 export type FieldKind = 
 /**  One line of text. */
@@ -1141,6 +1180,11 @@ export type Identity = {
 	isDefault: boolean,
 	/**  HTML signature from Gmail's settings, if any. */
 	signature: string | null,
+	/**
+	 *  This From goes through the account's own SMTP server (the fork's
+	 *  custom-domain identity), not Gmail's API.
+	 */
+	viaSmtp: boolean,
 };
 
 /**  How much the downloaded-images cache holds (Settings → Viewing). */
@@ -1645,6 +1689,20 @@ export type OutsideRule = {
 
 export type PackageKind = "rust" | "javascript";
 
+/**
+ *  A Sent copy still waiting for Gmail, without its (possibly large) raw
+ *  message.
+ */
+export type PendingSent = {
+	id: number,
+	accountId: AccountId,
+	/**  The Gmail thread the message belongs in, when it was a reply. */
+	threadId: string | null,
+	/**  Unix milliseconds. */
+	createdAt: number,
+	sizeBytes: number,
+};
+
 /**  Optional Google permissions, by the feature that needs them. */
 export type Permission = 
 /**  Address suggestions from Google Contacts. */
@@ -1925,6 +1983,20 @@ export type SendAgainSource = {
 	imagesLeftOut: number,
 };
 
+/**
+ *  What a send did. `via_smtp` says the message went through the account's
+ *  own SMTP server rather than Gmail's API. If SMTP accepted it but Gmail
+ *  didn't take the Sent copy, `sent_copy_error` says why and
+ *  `pending_sent_id` names the copy kept for a retry; the send itself still
+ *  succeeded.
+ */
+export type SendOutcome = {
+	thread: ThreadId | null,
+	viaSmtp: boolean,
+	sentCopyError: string | null,
+	pendingSentId: number | null,
+};
+
 export type Shipment = {
 	/**  None for an Amazon email, which gives only its tracker link. */
 	trackingNumber: string | null,
@@ -1960,6 +2032,34 @@ export type SizeComparison = "larger" | "smaller";
 export type SizeLimit = {
 	comparison: SizeComparison,
 	bytes: number,
+};
+
+/**  One account's custom From and the SMTP server that sends it. */
+export type SmtpIdentity = {
+	accountId: AccountId,
+	/**  The display name in From, if any. */
+	fromName: string | null,
+	/**  The address in From, and the SMTP envelope sender. */
+	fromEmail: string,
+	/**  An optional Reply-To; empty is none. */
+	replyTo: string | null,
+	host: string,
+	port: number,
+	encryption: Encryption,
+	/**
+	 *  The SMTP account's user name. Required: the app doesn't offer an
+	 *  unauthenticated relay.
+	 */
+	username: string,
+};
+
+/**
+ *  What Settings → Accounts shows for one account: its SMTP identity, if
+ *  any, and whether a password is in the keychain (never the password).
+ */
+export type SmtpSettings = {
+	identity: SmtpIdentity | null,
+	hasPassword: boolean,
 };
 
 /**  Why the mail cache couldn't be opened. */

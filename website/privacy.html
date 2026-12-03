@@ -106,14 +106,15 @@
 
     <main id="main" class="doc">
       <h1>Privacy policy</h1>
-      <p class="updated">Last updated 27 November 2026</p>
+      <p class="updated">Last updated 3 December 2026</p>
 
       <div class="summary">
         <p>
           <strong>In short:</strong> Mailboat runs on your computer and talks to Google directly.
           There is no Mailboat account, no Mailboat server receives your mail, and the app has no
           tracking or analytics. Your mail, contacts and calendar answers stay between your computer
-          and Google, except when you choose to send something to an AI provider or an AI app.
+          and Google, and mail you send stays there too, except when you choose to send through your
+          own SMTP server, send something to an AI provider, or use an AI app.
         </p>
       </div>
 
@@ -241,12 +242,14 @@
           when you click Track package or View order, which open that page in your browser.
         </li>
         <li>
-          <strong>Update checks.</strong> When it starts and about once a day, the app fetches one
-          small file from getmailboat.app, which passes it on to GitHub, so both see your IP
-          address. The version you run and your kind of computer aren't sent. When you install an
-          update, GitHub also learns your kind of computer. You can turn the checks off in Settings
-          → About. What's new, in the notice that offers an update, opens that version's release
-          page on GitHub in your browser.
+          <strong>SMTP sending.</strong> If you set up SMTP in Settings → Accounts, messages you
+          send go through the SMTP server you configure, as in any mail app, and its operator
+          receives them. Mailboat then inserts a copy into Gmail's Sent. Without SMTP, sending goes
+          through Gmail as before.
+        </li>
+        <li>
+          <strong>Updates.</strong> This fork doesn't check for updates. New versions come from the
+          fork's releases page on GitHub, which you open in your browser like any other page.
         </li>
       </ul>
 

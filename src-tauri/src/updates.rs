@@ -139,15 +139,26 @@ fn channel(app: &AppHandle) -> UpdateChannel {
 
 async fn look(app: &AppHandle) -> Result<Option<Update>, CoreError> {
     ensure_enabled(app)?;
+    // This fork leaves `plugins.updater.endpoints` empty so an official
+    // update can never replace it. Updates come from the fork's own builds.
+    let stable = stable_endpoint().ok_or_else(|| {
+        CoreError::Other(
+            "This fork doesn't use the official update server. Update it from the fork's own \
+             builds."
+                .into(),
+        )
+    })?;
     let mut builder = app.updater_builder().timeout(REQUEST_TIMEOUT);
     // Stable uses the address in `tauri.conf.json`.
-    if channel(app) == UpdateChannel::Beta {
-        let url = stable_endpoint()
-            .and_then(|stable| beta_endpoint(&stable))
-            .and_then(|beta| beta.parse().ok())
-            .ok_or_else(|| CoreError::Other("The update failed.".into()))?;
-        builder = builder.endpoints(vec![url]).map_err(friendly)?;
-    }
+    let address = if channel(app) == UpdateChannel::Beta {
+        beta_endpoint(&stable).ok_or_else(|| CoreError::Other("The update failed.".into()))?
+    } else {
+        stable
+    };
+    let url = address
+        .parse()
+        .map_err(|_| CoreError::Other("The update failed.".into()))?;
+    builder = builder.endpoints(vec![url]).map_err(friendly)?;
     let updater = builder.build().map_err(friendly)?;
     updater.check().await.map_err(friendly)
 }
@@ -428,12 +439,10 @@ mod tests {
     }
 
     #[test]
-    fn the_configured_address_gives_a_beta_address_that_parses() {
-        let stable = stable_endpoint().expect("tauri.conf.json has an updater address");
-        let beta = beta_endpoint(&stable).expect("a secure address");
-        assert_ne!(beta, stable);
-        assert!(beta.ends_with("/beta/latest.json"));
-        beta.parse::<tauri::Url>().expect("a valid address");
+    fn this_fork_does_not_use_the_upstream_update_server() {
+        // An official update would replace the fork's build and lose its
+        // changes. Upstream fixes arrive through Git instead.
+        assert_eq!(stable_endpoint(), None);
     }
 
     #[test]

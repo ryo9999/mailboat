@@ -30,6 +30,7 @@ pub mod cost {
     pub const THREADS_TRASH: u32 = 10;
     pub const ATTACHMENTS_GET: u32 = 5;
     pub const MESSAGES_SEND: u32 = 100;
+    pub const MESSAGES_INSERT: u32 = 100;
     pub const SETTINGS_GET: u32 = 1;
     pub const SETTINGS_CHANGE: u32 = 5;
     pub const SEND_AS_CHANGE: u32 = 100;

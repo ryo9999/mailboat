@@ -12,7 +12,7 @@ use mail_core::compose::again::SendAgainSource;
 use mail_core::compose::contacts::Contact;
 use mail_core::compose::identities::{self, Identity};
 use mail_core::compose::outside::OutsideRule;
-use mail_core::compose::{self, OpenedDraft, OutgoingMessage, ReplySource};
+use mail_core::compose::{self, OpenedDraft, OutgoingMessage, ReplySource, SendOutcome};
 use mail_core::db::{accounts, erase, query, store};
 use mail_core::mail::images::{self, ImagePolicy};
 use mail_core::mail::invite::Answer;
@@ -30,6 +30,8 @@ use mail_core::saved_searches::{
     self, CountShown, SavedSearch, SavedSearchCount, SavedSearchInput,
 };
 use mail_core::settings::{self, AppSettings};
+use mail_core::smtp::store::PendingSent;
+use mail_core::smtp::{self, Credentials as SmtpCredentials, SmtpIdentity, SmtpSettings};
 use mail_core::sync::{load_older, open_body, OLDER_BATCH};
 use mail_core::templates::{self, Template, TemplateInput};
 use mail_core::vacation::{self, AccountVacation, VacationSettings, VacationState};
@@ -1183,6 +1185,137 @@ pub fn identities_list(state: State<'_, AppState>) -> CmdResult<Vec<Identity>> {
     Ok(identities::list(&state.db.conn())?)
 }
 
+/// One account's SMTP identity (if set) and whether its password is in the
+/// keychain. The password itself never crosses IPC.
+#[tauri::command]
+#[specta::specta]
+pub fn smtp_settings_get(
+    state: State<'_, AppState>,
+    account_id: AccountId,
+) -> CmdResult<SmtpSettings> {
+    let identity = smtp::store::get(&state.db.conn(), account_id)?;
+    let has_password = state
+        .secrets
+        .get(&smtp::password_key(account_id))?
+        .is_some_and(|password| !password.is_empty());
+    Ok(SmtpSettings {
+        identity,
+        has_password,
+    })
+}
+
+/// Saves an account's SMTP identity. A `password` replaces the keychain
+/// entry; when it is absent, the existing one is kept (and is required).
+#[tauri::command]
+#[specta::specta]
+pub fn smtp_settings_save(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    identity: SmtpIdentity,
+    password: Option<String>,
+) -> CmdResult<SmtpSettings> {
+    let identity = identity.normalized();
+    identity.validate()?;
+    let key = smtp::password_key(identity.account_id);
+    match password
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+    {
+        Some(password) => state.secrets.set(&key, &password)?,
+        None if state.secrets.get(&key)?.is_none() => {
+            return Err(CoreError::Invalid("The SMTP password is required.".into()).into())
+        }
+        None => {}
+    }
+    let saved = smtp::store::save(&state.db.conn(), &identity)?;
+    let _ = IdentitiesChangedEvent {
+        account_id: saved.account_id,
+    }
+    .emit(&app);
+    Ok(SmtpSettings {
+        identity: Some(saved),
+        has_password: true,
+    })
+}
+
+/// Removes an account's SMTP identity and its keychain password. Sending
+/// falls back to Gmail.
+#[tauri::command]
+#[specta::specta]
+pub fn smtp_settings_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: AccountId,
+) -> CmdResult<()> {
+    smtp::store::delete(&state.db.conn(), account_id)?;
+    state.secrets.delete(&smtp::password_key(account_id))?;
+    let _ = IdentitiesChangedEvent { account_id }.emit(&app);
+    Ok(())
+}
+
+/// Opens a TLS connection, signs in and runs NOOP, without sending mail.
+/// `password` is the form's unsaved value; empty uses the keychain's.
+#[tauri::command]
+#[specta::specta]
+pub async fn smtp_test(
+    state: State<'_, AppState>,
+    identity: SmtpIdentity,
+    password: Option<String>,
+) -> CmdResult<()> {
+    let identity = identity.normalized();
+    identity.validate()?;
+    let password = match password
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+    {
+        Some(password) => password,
+        None => state
+            .secrets
+            .get(&smtp::password_key(identity.account_id))?
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| CoreError::Smtp("The SMTP password is required.".into()))?,
+    };
+    smtp::send::test_connection(&SmtpCredentials { identity, password }).await?;
+    Ok(())
+}
+
+/// SMTP-sent messages Gmail hasn't taken into Sent yet, newest first.
+#[tauri::command]
+#[specta::specta]
+pub fn pending_sent_list(
+    state: State<'_, AppState>,
+    account_id: AccountId,
+) -> CmdResult<Vec<PendingSent>> {
+    Ok(smtp::store::pending(&state.db.conn(), account_id)?)
+}
+
+/// Tries the Gmail Sent insert again for one pending message. Nothing is
+/// sent through SMTP a second time.
+#[tauri::command]
+#[specta::specta]
+pub async fn pending_sent_retry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: AccountId,
+    id: i64,
+) -> CmdResult<Option<ThreadId>> {
+    let gmail = state.gmail_for(account_id)?.interactive();
+    let thread = compose::retry_sent_copy(&state.db, &gmail, account_id, id).await?;
+    let _ = MailChangedEvent::mail(account_id).emit(&app);
+    Ok(thread)
+}
+
+/// Forgets one pending Sent copy without inserting it.
+#[tauri::command]
+#[specta::specta]
+pub fn pending_sent_discard(
+    state: State<'_, AppState>,
+    account_id: AccountId,
+    id: i64,
+) -> CmdResult<bool> {
+    Ok(compose::discard_sent_copy(&state.db, account_id, id)?)
+}
+
 /// Everyone compose can suggest in To/Cc/Bcc, best first, from cached
 /// mail of every account. The UI filters it as you type.
 #[tauri::command]
@@ -1402,16 +1535,17 @@ pub async fn send_again_source(
     Ok(compose::again::source(&state.db, &gmail, thread_id).await?)
 }
 
-/// Sends a message with the From account's Gmail and returns the
-/// conversation it's in (already cached, so it shows at once).
+/// Sends a message with the From account's Gmail, or with the account's
+/// SMTP identity when From is that address, and returns what happened.
 #[tauri::command]
 #[specta::specta]
 pub async fn message_send(
     app: AppHandle,
     state: State<'_, AppState>,
     message: OutgoingMessage,
-) -> CmdResult<Option<ThreadId>> {
+) -> CmdResult<SendOutcome> {
     let gmail = state.gmail_for(message.account_id)?.interactive();
+    let smtp = smtp_credentials(&state, message.account_id, &message.from.email)?;
     let files = compose::carried_parts(
         &state.db,
         |account| Ok(state.gmail_for(account)?.interactive()),
@@ -1419,7 +1553,21 @@ pub async fn message_send(
         &state.attachments,
     )
     .await?;
-    let thread = compose::send_with_files(&state.db, &gmail, &message, &files).await?;
+    let outcome =
+        compose::send_with_files_via(&state.db, &gmail, &message, &files, smtp.as_ref()).await?;
+    if outcome.sent_copy_error.is_some() {
+        // Fixed words: the error's text can quote Gmail, and mail never
+        // goes in the log.
+        state.sync_log.write(
+            message.account_id,
+            &match outcome.pending_sent_id {
+                Some(id) => format!(
+                    "sent via SMTP, but Gmail didn't take the Sent copy; kept for a retry (#{id})"
+                ),
+                None => "sent via SMTP, but Gmail didn't take the Sent copy".to_string(),
+            },
+        );
+    }
     // Sent: its saved draft goes. If that fails the mail is still sent;
     // the leftover draft is logged and shows in Drafts to delete by hand.
     if let Some(draft) = message.draft {
@@ -1437,7 +1585,28 @@ pub async fn message_send(
         }
     }
     let _ = MailChangedEvent::mail(message.account_id).emit(&app);
-    Ok(thread)
+    Ok(outcome)
+}
+
+/// The SMTP identity and keychain password for a From address, when that
+/// address is the account's SMTP identity. Reads the keychain here, never
+/// in the log or an error.
+fn smtp_credentials(
+    state: &AppState,
+    account: AccountId,
+    from_email: &str,
+) -> mail_core::Result<Option<SmtpCredentials>> {
+    let Some(identity) = smtp::store::for_email(&state.db.conn(), account, from_email)? else {
+        return Ok(None);
+    };
+    let password = state
+        .secrets
+        .get(&smtp::password_key(account))?
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            CoreError::Smtp("The SMTP password is missing. Set it in Settings → Accounts.".into())
+        })?;
+    Ok(Some(SmtpCredentials { identity, password }))
 }
 
 /// Saves a message being written as a Gmail draft (creating it the first

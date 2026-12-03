@@ -11,6 +11,7 @@ const identities: Identity[] = [
     isPrimary: true,
     isDefault: true,
     signature: "<div>Alex</div>",
+    viaSmtp: false,
   },
   {
     accountId: 2,
@@ -19,6 +20,7 @@ const identities: Identity[] = [
     isPrimary: true,
     isDefault: true,
     signature: "<div>Alex Rivera, Northwind</div>",
+    viaSmtp: false,
   },
 ];
 const board = { name: "Change board", email: "change-board@northwind.example" };

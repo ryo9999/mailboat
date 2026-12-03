@@ -524,6 +524,29 @@ impl GmailClient {
         .await
     }
 
+    /// `messages.insert` with the `SENT` label: a copy of a message the
+    /// fork sent through its own SMTP server, so Gmail's Sent and the
+    /// conversation still show it. `thread_id` puts it in that thread.
+    ///
+    /// Like `messages.send`, never retried after the request may have
+    /// reached Google: a retry could insert the same message twice. The
+    /// app keeps the raw message and offers inserting it again by hand.
+    pub async fn insert_sent(&self, raw: &[u8], thread_id: Option<&str>) -> Result<MessageRef> {
+        self.spend(cost::MESSAGES_INSERT).await;
+        let mut metadata = serde_json::json!({ "labelIds": ["SENT"] });
+        if let Some(thread) = thread_id {
+            metadata["threadId"] = serde_json::Value::String(thread.to_string());
+        }
+        self.upload(
+            Method::POST,
+            "messages/insert",
+            &metadata,
+            raw,
+            Retry::OnlyUnsent,
+        )
+        .await
+    }
+
     /// `drafts.create`: saves a new draft (in `thread_id`'s conversation).
     /// A retried create could leave a second draft, so like sending it
     /// only retries when Google certainly didn't act.

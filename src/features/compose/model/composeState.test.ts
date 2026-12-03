@@ -26,6 +26,7 @@ const identities: Identity[] = [
     isPrimary: true,
     isDefault: true,
     signature: null,
+    viaSmtp: false,
   },
 ];
 

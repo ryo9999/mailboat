@@ -30,6 +30,7 @@ pub mod rules;
 pub mod saved_searches;
 pub mod sealed;
 pub mod settings;
+pub mod smtp;
 pub mod sync;
 pub mod templates;
 pub mod vacation;

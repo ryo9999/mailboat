@@ -1,7 +1,7 @@
 {
   "name": "Mailboat",
   "shortName": "mailboat",
-  "id": "com.nwoolls.mailboat",
+  "id": "com.ryo9999.mailboat-fork",
   "envPrefix": "MAILBOAT",
   "repository": "https://github.com/nwoolls/mailboat"
 }

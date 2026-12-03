@@ -17,6 +17,8 @@ pub struct MimeMessage {
     pub bcc: Vec<Address>,
     pub subject: String,
     pub text: String,
+    /// Where replies should go, when the From identity asks for one.
+    pub reply_to: Option<Address>,
     /// The formatted version; sent alongside the text as
     /// `multipart/alternative`, so plain-text readers still get the text.
     pub html: Option<String>,
@@ -63,7 +65,9 @@ pub fn build_calendar_reply(
 }
 
 /// Serializes the message. Gmail reads Bcc from the raw message for
-/// delivery and strips it before anyone else sees it.
+/// delivery and strips it before anyone else sees it. An SMTP server
+/// won't: the caller sends [`strip_bcc`]'s copy instead, with the Bcc
+/// addresses in the envelope.
 pub fn build(msg: &MimeMessage) -> Result<Vec<u8>> {
     let mut builder = MessageBuilder::new()
         .from(mime_address(&msg.from))
@@ -85,6 +89,9 @@ pub fn build(msg: &MimeMessage) -> Result<Vec<u8>> {
     if !msg.cc.is_empty() {
         builder = builder.cc(mime_list(&msg.cc));
     }
+    if let Some(reply_to) = &msg.reply_to {
+        builder = builder.reply_to(mime_address(reply_to));
+    }
     if !msg.bcc.is_empty() {
         builder = builder.bcc(mime_list(&msg.bcc));
     }
@@ -102,6 +109,37 @@ pub fn build(msg: &MimeMessage) -> Result<Vec<u8>> {
     builder
         .write_to_vec()
         .map_err(|e| CoreError::Other(format!("could not build the message: {e}")))
+}
+
+/// The same message without its Bcc header (and its folded lines), for
+/// SMTP delivery. Bcc recipients stay in the SMTP envelope, so they still
+/// receive the message; only the header that would show them to everyone
+/// else goes. Gmail's Sent copy keeps the header, from [`build`]'s bytes.
+pub fn strip_bcc(raw: &[u8]) -> Vec<u8> {
+    let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return raw.to_vec();
+    };
+    let headers = &raw[..header_end];
+    let body = &raw[header_end + 4..];
+    let mut out = Vec::with_capacity(raw.len());
+    let mut bcc = false;
+    for line in headers.split(|b| *b == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let folded = matches!(line.first(), Some(b' ' | b'\t'));
+        if !folded && line.len() >= 4 && line[..4].eq_ignore_ascii_case(b"Bcc:") {
+            bcc = true;
+            continue;
+        }
+        if bcc && folded {
+            continue;
+        }
+        bcc = false;
+        out.extend_from_slice(line);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(body);
+    out
 }
 
 /// The Message-IDs in a References or In-Reply-To header, in order.
@@ -209,6 +247,37 @@ mod tests {
         assert!(raw.contains("@x.example>"), "{raw}");
         assert!(raw.contains("Line one\r\nLine two"), "{raw}");
         assert!(!raw.contains("In-Reply-To"), "{raw}");
+    }
+
+    #[test]
+    fn strip_bcc_removes_the_header_and_its_folded_lines_only() {
+        let raw = b"From: <me@x.example>\r\nBcc: a@y.example,\r\n b@y.example\r\nSubject: Hi\r\n\r\nbody\r\nBcc: this is body text\r\n";
+        let stripped = String::from_utf8(strip_bcc(raw)).unwrap();
+        assert!(!stripped.contains("Bcc: a@y.example"), "{stripped}");
+        assert!(!stripped.contains(" b@y.example"), "{stripped}");
+        assert!(stripped.contains("From: <me@x.example>"), "{stripped}");
+        assert!(stripped.contains("Subject: Hi\r\n\r\n"), "{stripped}");
+        assert!(
+            stripped.contains("body\r\nBcc: this is body text"),
+            "{stripped}"
+        );
+        // Everything else is byte-for-byte the same.
+        assert_eq!(
+            stripped.len(),
+            raw.len() - "Bcc: a@y.example,\r\n b@y.example\r\n".len()
+        );
+    }
+
+    #[test]
+    fn strip_bcc_leaves_a_message_without_one_alone() {
+        let raw = built(&MimeMessage {
+            from: addr(None, "me@x.example"),
+            to: vec![addr(None, "a@y.example")],
+            subject: "Hi".into(),
+            text: "body".into(),
+            ..Default::default()
+        });
+        assert_eq!(strip_bcc(raw.as_bytes()), raw.as_bytes());
     }
 
     #[test]

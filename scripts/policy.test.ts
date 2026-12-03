@@ -226,8 +226,8 @@ describe("the defaults the policy states", () => {
       expect.stringContaining("Remote images load by default"),
     ]);
     expect(
-      changed(SETTINGS_PATH, "auto_check_updates: true,", "auto_check_updates: false,"),
-    ).toEqual([expect.stringContaining("When it starts and about once a day")]);
+      changed(SETTINGS_PATH, "auto_check_updates: false,", "auto_check_updates: true,"),
+    ).toEqual([expect.stringContaining("This fork doesn't check for updates")]);
     expect(changed(SETTINGS_PATH, "keep_summaries: true,", "keep_summaries: false,")).toEqual([
       expect.stringContaining("If you turn off Keep saved summaries"),
     ]);
@@ -279,14 +279,14 @@ ${real.slice(end)}`;
     expect(claimProblems(POLICY, { ...SOURCES, [PROVIDERS_PATH]: decoy })).toEqual(said);
   });
 
-  it("fail when the schedule for update checks changes, not only the on/off default", () => {
+  it("don't check the upstream update schedule when the updater is off", () => {
     expect(
       changed(
         UPDATES_PATH,
         "const LOOK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);",
         "const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);",
       ),
-    ).toEqual([expect.stringContaining("When it starts and about once a day")]);
+    ).toEqual([]);
   });
 
   it("fail when AppSettings takes its AI defaults from somewhere else", () => {
@@ -341,17 +341,12 @@ ${real.slice(end)}`;
     expect(claimProblems(glued, SOURCES)).toEqual([expect.stringContaining("no longer says")]);
   });
 
-  it("need the website's address to be the updater's, not any address", () => {
-    const other = POLICY.replace(
-      /from [a-z0-9.-]+, which passes it on/,
-      "from evil.example, which passes it on",
-    );
-    expect(other).not.toBe(POLICY);
-    expect(claimProblems(other, SOURCES).length).toBeGreaterThan(0);
+  it("accept a fork whose updater has no address", () => {
+    expect(policyProblems(POLICY, SOURCES)).toEqual([]);
     const noConf = { ...SOURCES, [TAURI_CONF_PATH]: "{}" };
-    expect(claimProblems(POLICY, noConf)).toEqual(
-      expect.arrayContaining([expect.stringContaining("can't read the updater's address")]),
-    );
+    expect(policyProblems(POLICY, noConf)).toEqual([
+      expect.stringContaining("can't read the updater's addresses"),
+    ]);
   });
 
   it("don't count a pinned line behind a conditional-compilation attribute, or set again after", () => {
@@ -497,15 +492,13 @@ describe("the behavior the policy states", () => {
     expect(edited(mod, (s) => `${s}\n// Never calls send_message.\n`)).toEqual([]);
   });
 
-  it("fail when the updater's address carries the version or the kind of computer", () => {
+  it("fail when the fork points its updater at the official server again", () => {
     const conf = "src-tauri/tauri.conf.json";
-    for (const placeholder of ["{{current_version}}", "%7B%7Btarget%7D%7D"]) {
-      expect(
-        edited(conf, (s) =>
-          s.replace("/updates/latest.json", `/updates/${placeholder}/latest.json`),
-        ),
-      ).toEqual([expect.stringContaining("has a placeholder the updater fills in")]);
-    }
+    expect(
+      edited(conf, (s) =>
+        s.replace('"endpoints": []', '"endpoints": ["https://updates.example/latest.json"]'),
+      ),
+    ).toEqual([expect.stringContaining("this fork's updater has an address")]);
   });
 
   it("are run by check:website's own loader, which reads nested folders", () => {

@@ -24,6 +24,9 @@ pub struct Identity {
     pub is_default: bool,
     /// HTML signature from Gmail's settings, if any.
     pub signature: Option<String>,
+    /// This From goes through the account's own SMTP server (the fork's
+    /// custom-domain identity), not Gmail's API.
+    pub via_smtp: bool,
 }
 
 /// Every account's identities, accounts in sidebar order, each account's
@@ -43,6 +46,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Identity>> {
                 is_primary: r.get(3)?,
                 is_default: r.get(4)?,
                 signature: r.get(5)?,
+                via_smtp: false,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -50,7 +54,7 @@ pub fn list(conn: &Connection) -> Result<Vec<Identity>> {
     for account in accounts::list(conn)? {
         // Gmail leaves the main address's name blank when it's the Google
         // account's own name.
-        let mine: Vec<Identity> = stored
+        let mut mine: Vec<Identity> = stored
             .iter()
             .filter(|i| i.account_id == account.id)
             .map(|i| Identity {
@@ -61,18 +65,39 @@ pub fn list(conn: &Connection) -> Result<Vec<Identity>> {
                 ..i.clone()
             })
             .collect();
+        // An account whose aliases were never fetched still offers its own
+        // address before the SMTP identity is merged below.
         if mine.is_empty() {
-            out.push(Identity {
+            mine.push(Identity {
                 account_id: account.id,
-                email: account.email,
-                name: account.display_name,
+                email: account.email.clone(),
+                name: account.display_name.clone(),
                 is_primary: true,
                 is_default: true,
                 signature: None,
+                via_smtp: false,
             });
-        } else {
-            out.extend(mine);
         }
+        // The fork's custom-domain identity is another From. If Gmail also
+        // lists that address, sending from it still goes through SMTP.
+        if let Some(smtp) = crate::smtp::store::get(conn, account.id)? {
+            match mine
+                .iter_mut()
+                .find(|i| i.email.eq_ignore_ascii_case(&smtp.from_email))
+            {
+                Some(existing) => existing.via_smtp = true,
+                None => mine.push(Identity {
+                    account_id: account.id,
+                    email: smtp.from_email,
+                    name: smtp.from_name,
+                    is_primary: false,
+                    is_default: false,
+                    signature: None,
+                    via_smtp: true,
+                }),
+            }
+        }
+        out.extend(mine);
     }
     Ok(out)
 }

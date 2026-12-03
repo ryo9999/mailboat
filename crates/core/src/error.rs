@@ -38,6 +38,10 @@ pub enum CoreError {
     /// An AI provider failed or refused; the message says why, for people.
     #[error("{0}")]
     Ai(String),
+    /// Sending through the fork's external SMTP server failed. The message
+    /// is for people and never includes the password.
+    #[error("{0}")]
+    Smtp(String),
     #[error("{0}")]
     Other(String),
 }
@@ -58,6 +62,7 @@ impl CoreError {
             CoreError::Cancelled => "cancelled",
             CoreError::MissingMailPermission(_) => "missing_mail_permission",
             CoreError::Ai(_) => "ai",
+            CoreError::Smtp(_) => "smtp",
             CoreError::Other(_) => "other",
         }
     }
@@ -76,7 +81,8 @@ impl CoreError {
             CoreError::NotFound(_)
             | CoreError::Invalid(_)
             | CoreError::Other(_)
-            | CoreError::Ai(_) => format!("{} error", self.kind()),
+            | CoreError::Ai(_)
+            | CoreError::Smtp(_) => format!("{} error", self.kind()),
             other => other.to_string(),
         }
     }

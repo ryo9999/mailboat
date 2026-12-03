@@ -98,6 +98,13 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             commands::spam_empty,
             commands::sync_log_reveal,
             commands::identities_list,
+            commands::smtp_settings_get,
+            commands::smtp_settings_save,
+            commands::smtp_settings_delete,
+            commands::smtp_test,
+            commands::pending_sent_list,
+            commands::pending_sent_retry,
+            commands::pending_sent_discard,
             commands::contacts_list,
             commands::compose_outside_rule,
             commands::send_again_source,
@@ -633,11 +640,11 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk"));
+        // This fork doesn't use the upstream update server: an official
+        // update would replace the fork's build. Endpoints stay empty; the
+        // fork takes upstream fixes through Git, then builds again.
         let endpoints = updater["endpoints"].as_array().unwrap();
-        assert!(!endpoints.is_empty());
-        for endpoint in endpoints {
-            assert!(endpoint.as_str().unwrap().starts_with("https://"));
-        }
+        assert!(endpoints.is_empty());
         assert_eq!(updater["requireSignedVersion"], true);
         assert!(updater.get("dangerousInsecureTransportProtocol").is_none());
         // Off here: it needs the private key at build time, so the release

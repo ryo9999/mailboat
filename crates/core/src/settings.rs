@@ -277,7 +277,10 @@ impl Default for AppSettings {
             image_cache_mb: 500,
             ai: AiSettings::default(),
             mcp: McpSettings::default(),
-            auto_check_updates: true,
+            // The fork doesn't use the upstream update server (its
+            // `plugins.updater.endpoints` is empty): an upstream release
+            // would replace this build and lose the fork's changes.
+            auto_check_updates: false,
             update_channel: UpdateChannel::Stable,
             inbox_categories: Vec::new(),
         }
@@ -506,8 +509,9 @@ mod tests {
         );
         assert_eq!(loaded.notify_for, NotifyFor::Inbox);
         assert!(!loaded.quiet_hours.on);
-        // Settings saved before the switch existed look for updates, as new ones do.
-        assert!(loaded.auto_check_updates);
+        // This fork doesn't check for updates by default (its updater has no
+        // address), so a settings value from before the switch looks off too.
+        assert!(!loaded.auto_check_updates);
         assert_eq!(loaded.update_channel, UpdateChannel::Stable);
         // Settings saved before the switch existed keep their summaries.
         assert!(loaded.ai.keep_summaries);

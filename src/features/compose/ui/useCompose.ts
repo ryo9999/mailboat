@@ -472,61 +472,113 @@ export function useComposeActions(accounts: Account[]) {
    * Undo puts it back as it was; if sending then fails, it reopens with
    * the error.
    */
-  const send = useCallback((draft: Draft) => {
-    const entry = S.entryById(state, draft.id);
-    if (!entry) return;
-    // No more saving: the pending save is dropped, and one in flight is
-    // waited for so the right draft is deleted once sent.
-    const pending = slot(draft.id);
-    window.clearTimeout(pending.timer);
-    const inFlight = pending.running ?? Promise.resolve(true);
-    finish(entry);
-    set(S.close(state, draft.id));
-    forgetChat(draft.id);
-    // Settings → Composing: 5 seconds unless chosen otherwise.
-    const holdMs = composingPrefs.get().undoSendSeconds * 1000;
-    let undone = false;
-    let started = false;
-    const timer = window.setTimeout(() => {
-      if (undone) return;
-      started = true;
-      saves.delete(draft.id);
-      inFlight
-        .then(() => {
-          // The latest saved ID, if a save finished meanwhile.
-          const savedId = pending.savedId ?? entry.draft.savedId;
-          return unwrap(
-            commands.messageSend(toOutgoing({ ...draft, savedId }, composingPrefs.get().style)),
-          );
-        })
-        .then(() => showToast({ message: "Message sent" }))
-        .catch((e: unknown) => {
-          const message = e instanceof Error ? e.message : String(e);
-          set(S.reopen(state, entry, message));
-          showToast({ tone: "error", message: `Couldn’t send: ${message}` });
-        });
-    }, holdMs);
-    showToast({
-      message: "Sending…",
-      // Up as long as Undo can still stop it (z / ⌘Z need it showing).
-      ms: holdMs,
-      action: {
-        label: "Undo",
-        run: () => {
-          // Past the wait it's on its way; say so rather than
-          // reopening a message that was sent.
-          if (started) {
-            showToast({ message: "Too late to undo: the message was sent" });
-            return;
-          }
-          undone = true;
-          window.clearTimeout(timer);
-          const savedId = pending.savedId ?? entry.draft.savedId;
-          set(S.reopen(state, { ...entry, draft: { ...entry.draft, savedId } }));
+  const send = useCallback(
+    (draft: Draft) => {
+      const entry = S.entryById(state, draft.id);
+      if (!entry) return;
+      // No more saving: the pending save is dropped, and one in flight is
+      // waited for so the right draft is deleted once sent.
+      const pending = slot(draft.id);
+      window.clearTimeout(pending.timer);
+      const inFlight = pending.running ?? Promise.resolve(true);
+      finish(entry);
+      set(S.close(state, draft.id));
+      forgetChat(draft.id);
+      // Settings → Composing: 5 seconds unless chosen otherwise.
+      const holdMs = composingPrefs.get().undoSendSeconds * 1000;
+      let undone = false;
+      let started = false;
+      const timer = window.setTimeout(() => {
+        if (undone) return;
+        started = true;
+        saves.delete(draft.id);
+        inFlight
+          .then(async () => {
+            // The latest saved ID, if a save finished meanwhile.
+            const savedId = pending.savedId ?? entry.draft.savedId;
+            // A failed lookup only loses the "via SMTP" wording; it must
+            // never stop the message from being sent.
+            const list = await identities().catch(() => []);
+            const viaSmtp = list.some(
+              (i) =>
+                i.accountId === draft.accountId &&
+                i.viaSmtp &&
+                i.email.toLowerCase() === draft.from.email.toLowerCase(),
+            );
+            if (viaSmtp) {
+              // The undo toast has gone; say where the message is going while
+              // the SMTP server and Gmail's Sent insert work.
+              showToast({ message: "Sending via SMTP…", ms: 60_000 });
+            }
+            const outcome = await unwrap(
+              commands.messageSend(toOutgoing({ ...draft, savedId }, composingPrefs.get().style)),
+            );
+            return outcome;
+          })
+          .then((outcome) => {
+            if (outcome.sentCopyError) {
+              // The message went: this is only Gmail's Sent copy. Offer the
+              // insert again; never offer to send again.
+              const pendingId = outcome.pendingSentId;
+              showToast({
+                tone: "error",
+                wrap: true,
+                ms: 15_000,
+                message: `Message sent via SMTP, but Gmail didn’t save a copy: ${outcome.sentCopyError}`,
+                action:
+                  pendingId == null
+                    ? undefined
+                    : {
+                        label: "Retry",
+                        run: () => {
+                          unwrap(commands.pendingSentRetry(draft.accountId, pendingId))
+                            .then(() => showToast({ message: "Saved to Gmail Sent" }))
+                            .catch((e: unknown) =>
+                              showToast({
+                                tone: "error",
+                                message: `Couldn’t save the copy: ${
+                                  e instanceof Error ? e.message : String(e)
+                                }`,
+                              }),
+                            );
+                        },
+                      },
+              });
+            } else {
+              showToast({
+                message: outcome.viaSmtp ? "Message sent via SMTP" : "Message sent",
+              });
+            }
+          })
+          .catch((e: unknown) => {
+            const message = e instanceof Error ? e.message : String(e);
+            set(S.reopen(state, entry, message));
+            showToast({ tone: "error", message: `Couldn’t send: ${message}` });
+          });
+      }, holdMs);
+      showToast({
+        message: "Sending…",
+        // Up as long as Undo can still stop it (z / ⌘Z need it showing).
+        ms: holdMs,
+        action: {
+          label: "Undo",
+          run: () => {
+            // Past the wait it's on its way; say so rather than
+            // reopening a message that was sent.
+            if (started) {
+              showToast({ message: "Too late to undo: the message was sent" });
+              return;
+            }
+            undone = true;
+            window.clearTimeout(timer);
+            const savedId = pending.savedId ?? entry.draft.savedId;
+            set(S.reopen(state, { ...entry, draft: { ...entry.draft, savedId } }));
+          },
         },
-      },
-    });
-  }, []);
+      });
+    },
+    [identities],
+  );
 
   return useMemo(
     () => ({

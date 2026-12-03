@@ -49,6 +49,8 @@ export const keys = {
   original: (id: MessageId) => ["original", id] as const,
   identities: ["identities"] as const,
   contacts: ["contacts"] as const,
+  smtpSettings: (account: AccountId) => ["smtpSettings", account] as const,
+  pendingSent: (account: AccountId) => ["pendingSent", account] as const,
   outsideRule: (account: AccountId) => ["contacts", "outside", account] as const,
   hiddenContacts: ["contacts", "hidden"] as const,
   templates: ["templates"] as const,
@@ -236,6 +238,24 @@ export function useIdentities() {
     queryFn: () => unwrap(commands.identitiesList()),
     enabled: IS_TAURI,
     staleTime: Infinity,
+  });
+}
+
+/** One account's SMTP identity and whether a password is stored. */
+export function useSmtpSettings(account: AccountId) {
+  return useQuery({
+    queryKey: keys.smtpSettings(account),
+    queryFn: () => unwrap(commands.smtpSettingsGet(account)),
+    enabled: IS_TAURI,
+  });
+}
+
+/** SMTP-sent messages Gmail hasn't taken into Sent yet. */
+export function usePendingSent(account: AccountId) {
+  return useQuery({
+    queryKey: keys.pendingSent(account),
+    queryFn: () => unwrap(commands.pendingSentList(account)),
+    enabled: IS_TAURI,
   });
 }
 

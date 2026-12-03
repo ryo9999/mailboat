@@ -598,3 +598,30 @@ CREATE TABLE IF NOT EXISTS saved_searches (
   created_at INTEGER NOT NULL
 );
 "#;
+
+/// External SMTP identities (`crate::smtp`): one per account for now, so
+/// a custom-domain From can be sent through the owner's own submission
+/// server while the message is still copied into Gmail's Sent. The
+/// password is not here: it lives in the OS keychain under
+/// `smtp-password:<account id>`.
+pub const MIGRATION_V30: &str = r#"
+CREATE TABLE IF NOT EXISTS smtp_identities (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  from_name TEXT,
+  from_email TEXT NOT NULL,
+  reply_to TEXT,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  encryption TEXT NOT NULL,
+  username TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS pending_sent_copies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  thread_id TEXT,
+  raw BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+);
+"#;

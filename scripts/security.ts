@@ -563,8 +563,11 @@ export function checkSecurity(files: Files): Finding[] {
       );
     }
     const endpoints: unknown[] = updater?.endpoints ?? [];
+    // An empty list turns the updater off (this fork's choice, so an
+    // official release can't replace it). Anything it does list must be
+    // HTTPS.
     if (
-      !endpoints.length ||
+      endpoints.length > 0 &&
       !endpoints.every((e) => typeof e === "string" && e.startsWith("https://"))
     ) {
       push("DASA 1.6.1", "src-tauri/tauri.conf.json", "every updater endpoint must be HTTPS");

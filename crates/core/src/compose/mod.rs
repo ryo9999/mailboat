@@ -295,21 +295,140 @@ pub async fn send_with_files(
     msg: &OutgoingMessage,
     carried: &Carried,
 ) -> Result<Option<ThreadId>> {
+    Ok(send_with_files_via(db, gmail, msg, carried, None)
+        .await?
+        .thread)
+}
+
+/// What a send did. `via_smtp` says the message went through the account's
+/// own SMTP server rather than Gmail's API. If SMTP accepted it but Gmail
+/// didn't take the Sent copy, `sent_copy_error` says why and
+/// `pending_sent_id` names the copy kept for a retry; the send itself still
+/// succeeded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SendOutcome {
+    pub thread: Option<ThreadId>,
+    pub via_smtp: bool,
+    pub sent_copy_error: Option<String>,
+    pub pending_sent_id: Option<i64>,
+}
+
+/// Sends one message. With `smtp`, the message goes through that identity's
+/// SMTP server and is then inserted into Gmail's Sent (with `thread` when
+/// it replies in the same account); without it, Gmail's `messages.send`
+/// works exactly as before.
+pub async fn send_with_files_via(
+    db: &Db,
+    gmail: &GmailClient,
+    msg: &OutgoingMessage,
+    carried: &Carried,
+    smtp: Option<&crate::smtp::Credentials>,
+) -> Result<SendOutcome> {
     validate(db, msg)?;
-    let (raw, thread) = prepare(db, msg, &msg.to, &msg.cc, &msg.bcc, carried)?;
-    let sent = gmail.send_message(&raw, thread.as_deref()).await?;
-    // The mail is gone: from here nothing may report a failure (that
-    // invited sending it again). Failing to cache it only delays it until
-    // sync.
-    let Ok(Some(t)) = gmail.thread_metadata(&sent.thread_id).await else {
-        return Ok(None);
+    let reply_to = smtp.and_then(|credentials| credentials.identity.reply_to_address());
+    let (raw, thread) = prepare(db, msg, &msg.to, &msg.cc, &msg.bcc, carried, reply_to)?;
+    let Some(smtp) = smtp else {
+        let sent = gmail.send_message(&raw, thread.as_deref()).await?;
+        // The mail is gone: from here nothing may report a failure (that
+        // invited sending it again). Failing to cache it only delays it until
+        // sync.
+        let cached = cache_sent_thread(db, gmail, msg.account_id, &sent.thread_id).await;
+        return Ok(SendOutcome {
+            thread: cached,
+            via_smtp: false,
+            sent_copy_error: None,
+            pending_sent_id: None,
+        });
     };
-    let cached = store::upsert_thread(
-        &mut db.conn(),
-        msg.account_id,
-        &parse::thread_to_incoming(&t),
-    );
-    Ok(cached.ok())
+    if !msg
+        .from
+        .email
+        .eq_ignore_ascii_case(&smtp.identity.from_email)
+    {
+        return Err(CoreError::Invalid(format!(
+            "This account's SMTP identity sends as {}, not {}.",
+            smtp.identity.from_email, msg.from.email
+        )));
+    }
+    // Bcc addresses belong in the SMTP envelope, never in headers a
+    // recipient can read. Gmail's Sent copy below keeps the header.
+    let delivery = mime::strip_bcc(&raw);
+    crate::smtp::send::send_raw(smtp, &delivery, &msg.to, &msg.cc, &msg.bcc).await?;
+    // The mail is gone. A failed Sent copy is reported, never turned into a
+    // failed send: that invited sending it again.
+    match gmail.insert_sent(&raw, thread.as_deref()).await {
+        Ok(sent) => {
+            let cached = cache_sent_thread(db, gmail, msg.account_id, &sent.thread_id).await;
+            Ok(SendOutcome {
+                thread: cached,
+                via_smtp: true,
+                sent_copy_error: None,
+                pending_sent_id: None,
+            })
+        }
+        Err(e) => {
+            let mut error = e.to_string();
+            let pending_sent_id = match crate::smtp::store::add_pending(
+                &db.conn(),
+                msg.account_id,
+                thread.as_deref(),
+                &raw,
+            ) {
+                Ok(id) => Some(id),
+                Err(storage) => {
+                    error.push_str(&format!(
+                        " The message couldn't be kept for a retry: {storage}"
+                    ));
+                    None
+                }
+            };
+            Ok(SendOutcome {
+                thread: None,
+                via_smtp: true,
+                sent_copy_error: Some(error),
+                pending_sent_id,
+            })
+        }
+    }
+}
+
+/// Brings a just-sent message's conversation into the cache, so it shows at
+/// once. Best effort: sync brings it in later.
+async fn cache_sent_thread(
+    db: &Db,
+    gmail: &GmailClient,
+    account: AccountId,
+    gmail_thread_id: &str,
+) -> Option<ThreadId> {
+    let Ok(Some(t)) = gmail.thread_metadata(gmail_thread_id).await else {
+        return None;
+    };
+    store::upsert_thread(&mut db.conn(), account, &parse::thread_to_incoming(&t)).ok()
+}
+
+/// Inserts one pending SMTP-sent message into Gmail's Sent again, after the
+/// first attempt failed. The raw message is exactly the one SMTP sent (with
+/// its Bcc header, as Gmail's own Sent copies have). Returns the cached
+/// thread when Gmail answers with one.
+pub async fn retry_sent_copy(
+    db: &Db,
+    gmail: &GmailClient,
+    account: AccountId,
+    pending_id: i64,
+) -> Result<Option<ThreadId>> {
+    let Some((thread_id, raw)) = crate::smtp::store::pending_raw(&db.conn(), account, pending_id)?
+    else {
+        return Err(CoreError::NotFound(format!("the Sent copy {pending_id}")));
+    };
+    let sent = gmail.insert_sent(&raw, thread_id.as_deref()).await?;
+    crate::smtp::store::remove_pending(&db.conn(), account, pending_id)?;
+    Ok(cache_sent_thread(db, gmail, account, &sent.thread_id).await)
+}
+
+/// Forgets a pending Sent copy without inserting it (the owner chose to).
+pub fn discard_sent_copy(db: &Db, account: AccountId, pending_id: i64) -> Result<bool> {
+    crate::smtp::store::remove_pending(&db.conn(), account, pending_id)
 }
 
 /// The RFC 5322 message, and the Gmail thread it joins: a reply joins the
@@ -322,6 +441,7 @@ fn prepare(
     cc: &[Address],
     bcc: &[Address],
     carried: &Carried,
+    reply_to: Option<Address>,
 ) -> Result<(Vec<u8>, Option<String>)> {
     let mut files = decode_attachments(&msg.attachments)?;
     files.extend(carried.forwarded.iter().cloned());
@@ -359,6 +479,7 @@ fn prepare(
         bcc: bcc.to_vec(),
         subject: msg.subject.clone(),
         text: msg.text.clone(),
+        reply_to,
         html: msg.html.clone(),
         attachments: files,
         inline: carried.inline.clone(),
@@ -412,6 +533,7 @@ pub async fn save_draft_with_files(
         &keep(&msg.cc),
         &keep(&msg.bcc),
         carried,
+        None,
     )?;
     let saved = match existing {
         Some(id) => draft_row(db, id)?.map(|row| (id, row)),

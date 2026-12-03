@@ -47,6 +47,7 @@ export const identity = {
   isPrimary: true,
   isDefault: true,
   signature: personal.signature ?? null,
+  viaSmtp: false,
 };
 
 export function person(key: string): Person {

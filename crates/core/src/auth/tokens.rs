@@ -82,6 +82,8 @@ pub fn remove_account(
     let sub = crate::db::accounts::google_sub(&db.conn(), account)?;
     crate::mail::prefetch::remove_account_images(images_dir, account)?;
     secrets.delete(&refresh_token_key(&sub))?;
+    // The fork's SMTP password goes with the account too.
+    secrets.delete(&crate::smtp::password_key(account))?;
     crate::db::accounts::remove(&db.conn(), account)
 }
 
