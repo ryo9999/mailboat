@@ -50,10 +50,10 @@ The upstream repository is the `upstream` remote; `fork` is this fork.
 
 ```sh
 git fetch upstream
-git switch fork/smtp-ai
+git switch fork/smtp
 git merge upstream/main        # or rebase, if you prefer
 # resolve conflicts, run the checks, rebuild
-git push fork fork/smtp-ai
+git push fork fork/smtp
 ```
 
 The app's updater is not a source merge: it replaces the installed `.app`.
