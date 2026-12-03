@@ -84,9 +84,12 @@ or an error message.
   the custom From, and the copy showed in Gmail's web Sent and in the app's
   Sent. A failed insert stays retryable without sending again.
 - Saving a *draft* from an SMTP-only address still goes through Gmail's
-  draft API, which may reject a From outside Gmail's Send-as list. Sending
-  itself does not depend on that; the draft case has not been checked on a
-  real account yet.
+  draft API. On 2026-12-03 it saved the draft; sending itself does not
+  depend on that.
+- The composer doesn't insert a new image into the body as an inline
+  (`cid:`) part. Images added with Attach, or dropped on the message, go as
+  ordinary attachments. An original's inline images are carried into a
+  reply or forward's quote.
 - Attachments keep the existing 25 MB Gmail limit.
 
 ## Tested
@@ -99,6 +102,14 @@ On 2026-12-03, the x86_64 build ran on Intel macOS 15.6:
 - the recipient received both
 - the SMTP server logged both submissions
 - Gmail's web Sent and the app's Sent showed the inserted copies
+- replies arrived in the original Gmail thread
+- several recipients with Cc and Bcc worked, and Bcc stayed hidden
+- HTML, quoted text and a signature arrived as written
+- large and multiple attachments worked
+- a message with no body, and one with no subject, worked
+- a draft was saved
+- SMTP authentication worked
+- a recipient the SMTP server refused (550) was reported as a send failure
 
 ## Checks
 
