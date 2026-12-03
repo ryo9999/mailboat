@@ -20,9 +20,23 @@ use super::{Credentials, Encryption, SmtpIdentity};
 use crate::error::{CoreError, Result};
 use crate::model::Address;
 
-/// How long one command may take. Submission servers answer quickly; a
-/// longer wait risks the window's undo timer and a stuck send.
+/// How long a connection or one test may take. Submission servers answer
+/// quickly; a longer wait risks the window's undo timer and a stuck send.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Extra time for a large message: a megabyte per second, up to five
+/// minutes. The connection timeout alone does not cover the replies to
+/// EHLO, AUTH, MAIL, RCPT, DATA and the final reply after the body.
+const PER_MB: Duration = Duration::from_secs(1);
+const SEND_MAX: Duration = Duration::from_secs(5 * 60);
+
+/// The budget for one send, including its DATA.
+pub fn send_budget(bytes: usize) -> Duration {
+    let mb = bytes.saturating_add(1024 * 1024 - 1) / (1024 * 1024);
+    TIMEOUT
+        .saturating_add(PER_MB.saturating_mul(mb as u32))
+        .min(SEND_MAX)
+}
 
 /// A TLS-required transport for one identity. Certificate verification is
 /// always on: there is no `dangerous_accept_invalid_*` call anywhere.
@@ -98,6 +112,22 @@ pub async fn send_raw_with_transport(
     Ok(())
 }
 
+/// [`send_raw_with_transport`] with a budget around the whole SMTP
+/// conversation. lettre's own timeout covers the TCP connect only, so a
+/// server that stalls after DATA would otherwise leave the composer
+/// waiting forever. Public for the local-server timeout test.
+pub async fn send_raw_with_transport_timeout(
+    transport: &AsyncSmtpTransport<Tokio1Executor>,
+    envelope: &Envelope,
+    raw: &[u8],
+    budget: Duration,
+) -> Result<()> {
+    match tokio::time::timeout(budget, send_raw_with_transport(transport, envelope, raw)).await {
+        Ok(result) => result,
+        Err(_) => Err(timeout_error()),
+    }
+}
+
 /// Sends `raw` with the identity's TLS transport, once.
 pub async fn send_raw(
     credentials: &Credentials,
@@ -108,20 +138,31 @@ pub async fn send_raw(
 ) -> Result<()> {
     let transport = transport(&credentials.identity, &credentials.password)?;
     let envelope = envelope(&credentials.identity, to, cc, bcc)?;
-    send_raw_with_transport(&transport, &envelope, raw).await
+    send_raw_with_transport_timeout(&transport, &envelope, raw, send_budget(raw.len())).await
 }
 
 /// Opens a connection, authenticates and runs NOOP, without sending mail.
 /// This is the Settings form's Test connection button.
 pub async fn test_connection(credentials: &Credentials) -> Result<()> {
     let transport = transport(&credentials.identity, &credentials.password)?;
-    match transport.test_connection().await {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(CoreError::Smtp(
+    match tokio::time::timeout(TIMEOUT, transport.test_connection()).await {
+        Ok(Ok(true)) => Ok(()),
+        Ok(Ok(false)) => Err(CoreError::Smtp(
             "The SMTP server answered, but not as expected.".into(),
         )),
-        Err(e) => Err(connect_error(e)),
+        Ok(Err(e)) => Err(connect_error(e)),
+        Err(_) => Err(CoreError::Smtp(
+            "The SMTP server didn't answer in time.".into(),
+        )),
     }
+}
+
+fn timeout_error() -> CoreError {
+    CoreError::Smtp(
+        "The SMTP server didn't answer in time. The message may already have been sent; \
+         check the recipient before sending it again."
+            .into(),
+    )
 }
 
 fn tls_error(e: SmtpError, identity: &SmtpIdentity) -> CoreError {
@@ -158,7 +199,7 @@ fn send_error(e: SmtpError) -> CoreError {
         "The SMTP server's TLS certificate couldn't be verified; nothing was sent.".to_string()
     } else if let Some(code) = e.status() {
         format!(
-            "The SMTP server refused the message ({code}): {}",
+            "The SMTP server refused the request ({code}): {}",
             short(&e)
         )
     } else {

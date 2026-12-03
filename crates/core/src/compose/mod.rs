@@ -1,9 +1,10 @@
 //! Compose (Milestone 4): sending mail, choosing From, address
 //! suggestions, and what a reply or forward needs from the original.
 //!
-//! Every send goes through the From account's own Gmail client, and a
-//! reply only joins the original's thread when it's sent from the same
-//! account (threads never merge across accounts).
+//! A send goes through the From account's Gmail client, or through that
+//! account's SMTP identity when From matches one; a reply only joins the
+//! original's thread when it's sent from the same account (threads never
+//! merge across accounts).
 
 pub mod again;
 pub mod contacts;
@@ -314,6 +315,36 @@ pub struct SendOutcome {
     pub pending_sent_id: Option<i64>,
 }
 
+/// Where an SMTP send is delivered. The app uses [`LiveSmtpDelivery`]; tests
+/// pass a recorder so the SMTP branch can be checked without a TLS server.
+#[async_trait::async_trait]
+pub trait SmtpDelivery: Send + Sync {
+    async fn deliver(
+        &self,
+        credentials: &crate::smtp::Credentials,
+        raw: &[u8],
+        to: &[Address],
+        cc: &[Address],
+        bcc: &[Address],
+    ) -> Result<()>;
+}
+
+struct LiveSmtpDelivery;
+
+#[async_trait::async_trait]
+impl SmtpDelivery for LiveSmtpDelivery {
+    async fn deliver(
+        &self,
+        credentials: &crate::smtp::Credentials,
+        raw: &[u8],
+        to: &[Address],
+        cc: &[Address],
+        bcc: &[Address],
+    ) -> Result<()> {
+        crate::smtp::send::send_raw(credentials, raw, to, cc, bcc).await
+    }
+}
+
 /// Sends one message. With `smtp`, the message goes through that identity's
 /// SMTP server and is then inserted into Gmail's Sent (with `thread` when
 /// it replies in the same account); without it, Gmail's `messages.send`
@@ -324,6 +355,20 @@ pub async fn send_with_files_via(
     msg: &OutgoingMessage,
     carried: &Carried,
     smtp: Option<&crate::smtp::Credentials>,
+) -> Result<SendOutcome> {
+    send_with_files_via_with(db, gmail, msg, carried, smtp, &LiveSmtpDelivery).await
+}
+
+/// [`send_with_files_via`] with the SMTP delivery supplied by the caller.
+/// Public only so the integration tests can record delivery without TLS.
+#[doc(hidden)]
+pub async fn send_with_files_via_with(
+    db: &Db,
+    gmail: &GmailClient,
+    msg: &OutgoingMessage,
+    carried: &Carried,
+    smtp: Option<&crate::smtp::Credentials>,
+    delivery: &dyn SmtpDelivery,
 ) -> Result<SendOutcome> {
     validate(db, msg)?;
     let reply_to = smtp.and_then(|credentials| credentials.identity.reply_to_address());
@@ -353,8 +398,10 @@ pub async fn send_with_files_via(
     }
     // Bcc addresses belong in the SMTP envelope, never in headers a
     // recipient can read. Gmail's Sent copy below keeps the header.
-    let delivery = mime::strip_bcc(&raw);
-    crate::smtp::send::send_raw(smtp, &delivery, &msg.to, &msg.cc, &msg.bcc).await?;
+    let delivery_raw = mime::strip_bcc(&raw)?;
+    delivery
+        .deliver(smtp, &delivery_raw, &msg.to, &msg.cc, &msg.bcc)
+        .await?;
     // The mail is gone. A failed Sent copy is reported, never turned into a
     // failed send: that invited sending it again.
     match gmail.insert_sent(&raw, thread.as_deref()).await {
@@ -369,12 +416,11 @@ pub async fn send_with_files_via(
         }
         Err(e) => {
             let mut error = e.to_string();
-            let pending_sent_id = match crate::smtp::store::add_pending(
-                &db.conn(),
-                msg.account_id,
-                thread.as_deref(),
-                &raw,
-            ) {
+            let pending = {
+                let conn = db.conn();
+                crate::smtp::store::add_pending(&conn, msg.account_id, thread.as_deref(), &raw)
+            };
+            let pending_sent_id = match pending {
                 Ok(id) => Some(id),
                 Err(storage) => {
                     error.push_str(&format!(
@@ -417,10 +463,26 @@ pub async fn retry_sent_copy(
     account: AccountId,
     pending_id: i64,
 ) -> Result<Option<ThreadId>> {
-    let Some((thread_id, raw)) = crate::smtp::store::pending_raw(&db.conn(), account, pending_id)?
-    else {
+    let pending = crate::smtp::store::pending_raw(&db.conn(), account, pending_id)?;
+    let Some((thread_id, raw)) = pending else {
         return Err(CoreError::NotFound(format!("the Sent copy {pending_id}")));
     };
+    // A previous insert may have reached Gmail before its answer was lost.
+    // Look for the same Message-ID in Sent before inserting a second copy.
+    if let Some(id) = mime::message_id(&raw) {
+        let already = match gmail
+            .search_message_ids(&format!("rfc822msgid:{id} in:sent"), None, 1)
+            .await
+        {
+            Ok(found) => !found.messages.is_empty(),
+            Err(CoreError::NotFound(_)) => false,
+            Err(e) => return Err(e),
+        };
+        if already {
+            crate::smtp::store::remove_pending(&db.conn(), account, pending_id)?;
+            return Ok(None);
+        }
+    }
     let sent = gmail.insert_sent(&raw, thread_id.as_deref()).await?;
     crate::smtp::store::remove_pending(&db.conn(), account, pending_id)?;
     Ok(cache_sent_thread(db, gmail, account, &sent.thread_id).await)

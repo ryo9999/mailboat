@@ -440,8 +440,8 @@ function AccountGroup({
               ))}
             </ul>
             <p className="mt-2">
-              Gmail addresses are changed in Gmail; the SMTP address in its row below. Signatures
-              are in Settings → Signatures.
+              Gmail addresses are changed in Gmail; signatures for them are in Settings →
+              Signatures. SMTP addresses don’t have a Gmail signature.
             </p>
           </>
         }

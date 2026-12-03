@@ -76,7 +76,7 @@ pub fn first_id(conn: &Connection, account: AccountId) -> Result<Option<i64>> {
 }
 
 /// The identity whose From is `email`, if this account has one. The
-/// column's `NOCASE` collation makes the match ignore case.
+/// comparison ignores case, as the column's `NOCASE` uniqueness does.
 pub fn for_email(
     conn: &Connection,
     account: AccountId,

@@ -75,6 +75,7 @@ zeroize = "1.9"
 fuzzing = []
 
 [dev-dependencies]
+async-trait = "0.1.92"
 tokio = { workspace = true, features = ["test-util"] }
 wiremock = "0.6"
 # A local plaintext SMTP server in tests only: the app itself always uses

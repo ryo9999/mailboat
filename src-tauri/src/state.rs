@@ -1,7 +1,7 @@
 //! App-wide state shared by commands: the database, the HTTP client, the
 //! keychain, per-account Gmail clients and the sync supervisor.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -88,6 +88,9 @@ pub struct AppState {
     pub sign_in_cancel: tokio::sync::Notify,
     /// How far "load older mail" has walked each account's views.
     older: Mutex<HashMap<(AccountId, String), OlderCursor>>,
+    /// Sent copies whose insert is running, so one copy can't be inserted
+    /// twice by two Retry clicks.
+    pub pending_sent_retries: Mutex<HashSet<(AccountId, i64)>>,
     /// Tells the window an account changed (e.g. the permissions its
     /// sign-in carries), so it re-reads the account list.
     accounts_changed: Arc<dyn Fn() + Send + Sync>,
@@ -126,6 +129,7 @@ impl AppState {
             sign_in: tokio::sync::Mutex::new(()),
             sign_in_cancel: tokio::sync::Notify::new(),
             older: Mutex::new(HashMap::new()),
+            pending_sent_retries: Mutex::new(HashSet::new()),
             accounts_changed,
             demo: None,
             demo_sign_out: None,

@@ -1189,7 +1189,7 @@ pub fn identities_list(state: State<'_, AppState>) -> CmdResult<Vec<Identity>> {
 /// the keychain. The password itself never crosses IPC.
 #[tauri::command]
 #[specta::specta]
-pub fn smtp_identities_list(
+pub async fn smtp_identities_list(
     state: State<'_, AppState>,
     account_id: AccountId,
 ) -> CmdResult<Vec<SmtpIdentityView>> {
@@ -1210,7 +1210,7 @@ pub fn smtp_identities_list(
 /// (and is required).
 #[tauri::command]
 #[specta::specta]
-pub fn smtp_identity_save(
+pub async fn smtp_identity_save(
     app: AppHandle,
     state: State<'_, AppState>,
     identity: SmtpIdentity,
@@ -1218,22 +1218,30 @@ pub fn smtp_identity_save(
 ) -> CmdResult<SmtpIdentityView> {
     let identity = identity.normalized();
     identity.validate()?;
-    let given = password
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty());
+    // A password may begin or end with a space; only an empty one is none.
+    let given = password.filter(|p| !p.is_empty());
     if given.is_none() && (identity.id == 0 || smtp_password(&state, &identity)?.is_none()) {
         return Err(CoreError::Invalid("The SMTP password is required.".into()).into());
     }
     let first_before = smtp::store::first_id(&state.db.conn(), identity.account_id)?;
+    // For an edit, store the new password before the row so a failed save
+    // never leaves the new server/user with the old password.
+    if identity.id != 0 {
+        if let Some(password) = &given {
+            state
+                .secrets
+                .set(&smtp::password_key(identity.id), password)?;
+        }
+    }
     let saved = smtp::store::save(&state.db.conn(), &identity)?;
     if let Some(password) = given {
-        if let Err(e) = state.secrets.set(&smtp::password_key(saved.id), &password) {
-            // A new row whose password couldn't be stored would otherwise
-            // be saved with no way for the form to name it again.
-            if identity.id == 0 {
+        if identity.id == 0 {
+            if let Err(e) = state.secrets.set(&smtp::password_key(saved.id), &password) {
+                // A new row whose password couldn't be stored would
+                // otherwise be saved with no way for the form to name it.
                 let _ = smtp::store::delete(&state.db.conn(), saved.account_id, saved.id);
+                return Err(e.into());
             }
-            return Err(e.into());
         }
         // The old single-identity key is no longer needed once its
         // identity has a password under its own id.
@@ -1259,7 +1267,7 @@ pub fn smtp_identity_save(
 /// address falls back to Gmail (which may not allow it).
 #[tauri::command]
 #[specta::specta]
-pub fn smtp_identity_delete(
+pub async fn smtp_identity_delete(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: AccountId,
@@ -1272,14 +1280,15 @@ pub fn smtp_identity_delete(
             smtp::store::first_id(&conn, account_id)? == Some(id),
         )
     };
+    let Some(identity) = identity else {
+        return Ok(());
+    };
     smtp::store::delete(&state.db.conn(), account_id, id)?;
-    state.secrets.delete(&smtp::password_key(id))?;
+    state.secrets.delete(&smtp::password_key(identity.id))?;
     if was_first {
         let _ = state.secrets.delete(&smtp::legacy_password_key(account_id));
     }
-    if identity.is_some() {
-        let _ = IdentitiesChangedEvent { account_id }.emit(&app);
-    }
+    let _ = IdentitiesChangedEvent { account_id }.emit(&app);
     Ok(())
 }
 
@@ -1294,10 +1303,17 @@ pub async fn smtp_identity_test(
 ) -> CmdResult<()> {
     let identity = identity.normalized();
     identity.validate()?;
-    let password = match password
-        .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-    {
+    if identity.id != 0 {
+        let exists = {
+            let conn = state.db.conn();
+            smtp::store::get(&conn, identity.account_id, identity.id)?.is_some()
+        };
+        if !exists {
+            return Err(CoreError::NotFound("the SMTP address".into()).into());
+        }
+    }
+    // A password may begin or end with a space; only an empty one is none.
+    let password = match password.filter(|p| !p.is_empty()) {
         Some(password) => password,
         None if identity.id != 0 => smtp_password(&state, &identity)?
             .ok_or_else(|| CoreError::Smtp("The SMTP password is required.".into()))?,
@@ -1327,8 +1343,32 @@ pub async fn pending_sent_retry(
     account_id: AccountId,
     id: i64,
 ) -> CmdResult<Option<ThreadId>> {
-    let gmail = state.gmail_for(account_id)?.interactive();
-    let thread = compose::retry_sent_copy(&state.db, &gmail, account_id, id).await?;
+    let key = (account_id, id);
+    {
+        let mut in_flight = state
+            .pending_sent_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !in_flight.insert(key) {
+            return Err(CoreError::Invalid(
+                "That Gmail Sent copy is already being retried.".into(),
+            )
+            .into());
+        }
+    }
+    let result = async {
+        let gmail = state.gmail_for(account_id)?.interactive();
+        compose::retry_sent_copy(&state.db, &gmail, account_id, id).await
+    }
+    .await;
+    {
+        let mut in_flight = state
+            .pending_sent_retries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        in_flight.remove(&key);
+    }
+    let thread = result?;
     let _ = MailChangedEvent::mail(account_id).emit(&app);
     Ok(thread)
 }
@@ -1624,7 +1664,8 @@ fn smtp_credentials(
     account: AccountId,
     from_email: &str,
 ) -> mail_core::Result<Option<SmtpCredentials>> {
-    let Some(identity) = smtp::store::for_email(&state.db.conn(), account, from_email)? else {
+    let identity = smtp::store::for_email(&state.db.conn(), account, from_email)?;
+    let Some(identity) = identity else {
         return Ok(None);
     };
     let password = smtp_password(state, &identity)?.ok_or_else(|| {

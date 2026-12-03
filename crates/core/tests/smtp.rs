@@ -6,12 +6,13 @@ mod common;
 
 use common::*;
 use mail_core::compose::identities;
-use mail_core::compose::{self, Carried, OutgoingMessage};
+use mail_core::compose::{self, Carried, OutgoingMessage, SmtpDelivery};
 use mail_core::db::{accounts, Db};
 use mail_core::model::*;
 use mail_core::smtp::store;
 use mail_core::smtp::{Credentials, Encryption, SmtpIdentity};
 use mail_core::CoreError;
+use std::sync::Mutex;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -124,6 +125,182 @@ fn an_smtp_identity_that_matches_the_account_marks_the_primary() {
     assert!(mine[0].is_primary && mine[0].via_smtp);
 }
 
+fn smtp_message(account: AccountId, from: &str) -> OutgoingMessage {
+    let mut message = outgoing(account, from);
+    message.to = vec![addr("to@example.com")];
+    message.cc = vec![addr("cc@example.com")];
+    message.bcc = vec![addr("bcc@example.com")];
+    message.subject = "SMTP test".into();
+    message
+}
+
+#[derive(Debug)]
+struct Delivered {
+    raw: Vec<u8>,
+    to: Vec<String>,
+    cc: Vec<String>,
+    bcc: Vec<String>,
+}
+
+#[derive(Default)]
+struct FakeSmtp {
+    delivered: Mutex<Vec<Delivered>>,
+    fail: bool,
+}
+
+impl FakeSmtp {
+    fn failing() -> Self {
+        Self {
+            fail: true,
+            ..Self::default()
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl SmtpDelivery for FakeSmtp {
+    async fn deliver(
+        &self,
+        _credentials: &Credentials,
+        raw: &[u8],
+        to: &[Address],
+        cc: &[Address],
+        bcc: &[Address],
+    ) -> mail_core::Result<()> {
+        self.delivered.lock().unwrap().push(Delivered {
+            raw: raw.to_vec(),
+            to: to.iter().map(|a| a.email.clone()).collect(),
+            cc: cc.iter().map(|a| a.email.clone()).collect(),
+            bcc: bcc.iter().map(|a| a.email.clone()).collect(),
+        });
+        if self.fail {
+            return Err(CoreError::Smtp("the test SMTP server failed".into()));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn smtp_delivery_strips_bcc_and_inserts_the_original() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/upload/gmail/v1/users/me/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({ "id": "sent1", "threadId": "t1", "labelIds": ["SENT"] }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let db = Db::open_in_memory().unwrap();
+    let account = add_account(&db, "a");
+    let saved = store::save(&db.conn(), &smtp_identity(account, "me@custom.example")).unwrap();
+    let credentials = Credentials {
+        identity: saved,
+        password: "secret".into(),
+    };
+    let fake = FakeSmtp::default();
+    let (gmail, _) = client(&server.uri());
+    let outcome = compose::send_with_files_via_with(
+        &db,
+        &gmail,
+        &smtp_message(account, "me@custom.example"),
+        &Carried::default(),
+        Some(&credentials),
+        &fake,
+    )
+    .await
+    .unwrap();
+    assert!(outcome.via_smtp);
+    assert!(outcome.sent_copy_error.is_none());
+    {
+        let delivered = fake.delivered.lock().unwrap();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].to, ["to@example.com"]);
+        assert_eq!(delivered[0].cc, ["cc@example.com"]);
+        assert_eq!(delivered[0].bcc, ["bcc@example.com"]);
+        let text = String::from_utf8_lossy(&delivered[0].raw);
+        assert!(!text.contains("Bcc:"), "{text}");
+        assert!(text.contains("Subject: SMTP test"), "{text}");
+    }
+
+    let requests = server.received_requests().await.unwrap();
+    let insert = requests
+        .iter()
+        .find(|r| r.url.path().ends_with("/messages"))
+        .unwrap();
+    let (meta, raw) = uploaded(insert);
+    assert_eq!(meta["labelIds"], serde_json::json!(["SENT"]));
+    assert!(raw.contains("Bcc: <bcc@example.com>"), "{raw}");
+}
+
+#[tokio::test]
+async fn a_failed_insert_is_a_success_with_a_pending_copy() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/upload/gmail/v1/users/me/messages"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            "error": { "code": 500, "message": "backend error", "errors": [] }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let db = Db::open_in_memory().unwrap();
+    let account = add_account(&db, "a");
+    let saved = store::save(&db.conn(), &smtp_identity(account, "me@custom.example")).unwrap();
+    let credentials = Credentials {
+        identity: saved,
+        password: "secret".into(),
+    };
+    let fake = FakeSmtp::default();
+    let (gmail, _) = client(&server.uri());
+    let outcome = compose::send_with_files_via_with(
+        &db,
+        &gmail,
+        &smtp_message(account, "me@custom.example"),
+        &Carried::default(),
+        Some(&credentials),
+        &fake,
+    )
+    .await
+    .unwrap();
+    assert!(outcome.via_smtp);
+    assert!(outcome.sent_copy_error.is_some());
+    let pending = store::pending(&db.conn(), account).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(outcome.pending_sent_id, Some(pending[0].id));
+    let (_, raw) = store::pending_raw(&db.conn(), account, pending[0].id)
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&raw).contains("Bcc: <bcc@example.com>"));
+}
+
+#[tokio::test]
+async fn a_failed_smtp_delivery_inserts_nothing() {
+    let server = MockServer::start().await;
+    let db = Db::open_in_memory().unwrap();
+    let account = add_account(&db, "a");
+    let saved = store::save(&db.conn(), &smtp_identity(account, "me@custom.example")).unwrap();
+    let credentials = Credentials {
+        identity: saved,
+        password: "secret".into(),
+    };
+    let fake = FakeSmtp::failing();
+    let (gmail, _) = client(&server.uri());
+    let err = compose::send_with_files_via_with(
+        &db,
+        &gmail,
+        &smtp_message(account, "me@custom.example"),
+        &Carried::default(),
+        Some(&credentials),
+        &fake,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, CoreError::Smtp(_)), "{err}");
+    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(store::pending(&db.conn(), account).unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn insert_sent_is_a_sent_message_in_the_thread() {
     let server = MockServer::start().await;
@@ -190,6 +367,33 @@ async fn a_failed_sent_copy_is_kept_for_a_retry_and_only_the_copy_retries() {
     // The Gmail copy keeps Bcc: only the SMTP delivery strips it.
     assert!(got.contains("Bcc: <secret@example.com>"), "{got}");
     assert_eq!(got.as_bytes(), raw);
+}
+
+#[tokio::test]
+async fn a_retry_already_in_sent_is_dropped_without_inserting_again() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/gmail/v1/users/me/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            serde_json::json!({ "messages": [{ "id": "sent1", "threadId": "t1" }] }),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let db = Db::open_in_memory().unwrap();
+    let account = add_account(&db, "a");
+    let raw = b"From: <me@custom.example>\r\nMessage-ID: <dup@example.com>\r\n\r\nbody";
+    let id = store::add_pending(&db.conn(), account, None, raw).unwrap();
+    let (gmail, _) = client(&server.uri());
+    let thread = compose::retry_sent_copy(&db, &gmail, account, id)
+        .await
+        .unwrap();
+    assert_eq!(thread, None);
+    assert!(store::pending(&db.conn(), account).unwrap().is_empty());
+    let requests = server.received_requests().await.unwrap();
+    assert!(!requests
+        .iter()
+        .any(|r| r.url.path().ends_with("/upload/gmail/v1/users/me/messages")));
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ use lettre::transport::smtp::AsyncSmtpTransport;
 use lettre::Tokio1Executor;
 use mail_core::compose::mime::{self, MimeMessage};
 use mail_core::model::{AccountId, Address};
-use mail_core::smtp::send::{envelope, send_raw_with_transport};
+use mail_core::smtp::send::{envelope, send_raw_with_transport, send_raw_with_transport_timeout};
 use mail_core::smtp::{Encryption, SmtpIdentity};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -109,7 +109,7 @@ async fn smtp_delivery_has_every_recipient_and_no_bcc_header() {
     })
     .unwrap();
     assert!(String::from_utf8_lossy(&raw).contains("Bcc: <bcc@example.com>"));
-    let delivery = mime::strip_bcc(&raw);
+    let delivery = mime::strip_bcc(&raw).unwrap();
     let envelope = envelope(
         &identity,
         &[addr("to@example.com")],
@@ -144,6 +144,43 @@ async fn smtp_delivery_has_every_recipient_and_no_bcc_header() {
     );
     assert!(received.data.contains("Hello"), "{}", received.data);
     assert!(!received.data.contains("Bcc:"), "{}", received.data);
+}
+
+#[tokio::test]
+async fn a_silent_server_times_out() {
+    // Accepts the connection and never greets: lettre's own timeout covers
+    // the connect only, so the outer budget is what stops the send.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (_socket, _) = listener.accept().await.unwrap();
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    let identity = SmtpIdentity {
+        id: 1,
+        account_id: AccountId(1),
+        from_name: None,
+        from_email: "me@custom.example".into(),
+        reply_to: None,
+        host: "127.0.0.1".into(),
+        port,
+        encryption: Encryption::StartTls,
+        username: "me".into(),
+    };
+    let envelope = envelope(&identity, &[addr("to@example.com")], &[], &[]).unwrap();
+    let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous("127.0.0.1")
+        .port(port)
+        .build();
+    let err = send_raw_with_transport_timeout(
+        &transport,
+        &envelope,
+        b"From: me@custom.example\r\n\r\nbody",
+        Duration::from_millis(200),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("didn't answer in time"), "{err}");
+    server.abort();
 }
 
 #[tokio::test]

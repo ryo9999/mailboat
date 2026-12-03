@@ -599,11 +599,10 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 );
 "#;
 
-/// External SMTP identities (`crate::smtp`): one per account for now, so
+/// External SMTP identities (`crate::smtp`): began with one per account, so
 /// a custom-domain From can be sent through the owner's own submission
-/// server while the message is still copied into Gmail's Sent. It began
-/// with one identity per account; `MIGRATION_V31` gives each identity its
-/// own row and id.
+/// server while the message is still copied into Gmail's Sent.
+/// `MIGRATION_V31` gives each identity its own row and id.
 pub const MIGRATION_V30: &str = r#"
 CREATE TABLE IF NOT EXISTS smtp_identities (
   account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -628,8 +627,8 @@ CREATE TABLE IF NOT EXISTS pending_sent_copies (
 
 /// Several SMTP identities per account, one per custom-domain address, as
 /// Gmail's own "Send mail as" list works. Each row has an id, which also
-/// names its keychain entry (`smtp-password:<id>`). The one row an older
-/// database had keeps its settings; its password, under the old
+/// names its keychain entry (`smtp-password:identity:<id>`). The one row an
+/// older database had keeps its settings; its password, under the old
 /// `smtp-password:<account id>` key, is read as a fallback for the first
 /// identity until it is saved again.
 pub const MIGRATION_V31: &str = r#"

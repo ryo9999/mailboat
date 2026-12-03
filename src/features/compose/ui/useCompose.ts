@@ -520,6 +520,9 @@ export function useComposeActions(accounts: Account[]) {
               // The message went: this is only Gmail's Sent copy. Offer the
               // insert again; never offer to send again.
               const pendingId = outcome.pendingSentId;
+              void qc.invalidateQueries({
+                queryKey: keys.pendingSent(draft.accountId),
+              });
               showToast({
                 tone: "error",
                 wrap: true,
@@ -532,7 +535,12 @@ export function useComposeActions(accounts: Account[]) {
                         label: "Retry",
                         run: () => {
                           unwrap(commands.pendingSentRetry(draft.accountId, pendingId))
-                            .then(() => showToast({ message: "Saved to Gmail Sent" }))
+                            .then(() => {
+                              void qc.invalidateQueries({
+                                queryKey: keys.pendingSent(draft.accountId),
+                              });
+                              showToast({ message: "Saved to Gmail Sent" });
+                            })
                             .catch((e: unknown) =>
                               showToast({
                                 tone: "error",
@@ -577,7 +585,7 @@ export function useComposeActions(accounts: Account[]) {
         },
       });
     },
-    [identities],
+    [identities, qc],
   );
 
   return useMemo(

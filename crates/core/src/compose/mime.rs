@@ -115,9 +115,13 @@ pub fn build(msg: &MimeMessage) -> Result<Vec<u8>> {
 /// SMTP delivery. Bcc recipients stay in the SMTP envelope, so they still
 /// receive the message; only the header that would show them to everyone
 /// else goes. Gmail's Sent copy keeps the header, from [`build`]'s bytes.
-pub fn strip_bcc(raw: &[u8]) -> Vec<u8> {
+pub fn strip_bcc(raw: &[u8]) -> Result<Vec<u8>> {
     let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return raw.to_vec();
+        // Fail closed: without a header end this is not a message we can
+        // safely deliver over SMTP.
+        return Err(CoreError::Other(
+            "The message has no header end, so its Bcc header can't be removed.".into(),
+        ));
     };
     let headers = &raw[..header_end];
     let body = &raw[header_end + 4..];
@@ -139,7 +143,16 @@ pub fn strip_bcc(raw: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(b"\r\n");
     out.extend_from_slice(body);
-    out
+    Ok(out)
+}
+
+/// The Message-ID in a raw message, without its angle brackets.
+pub fn message_id(raw: &[u8]) -> Option<String> {
+    let parsed = mail_parser::MessageParser::default().parse(raw)?;
+    parsed
+        .message_id()
+        .map(|id| id.trim().trim_matches(['<', '>']).to_string())
+        .filter(|id| !id.is_empty())
 }
 
 /// The Message-IDs in a References or In-Reply-To header, in order.
@@ -252,7 +265,7 @@ mod tests {
     #[test]
     fn strip_bcc_removes_the_header_and_its_folded_lines_only() {
         let raw = b"From: <me@x.example>\r\nBcc: a@y.example,\r\n b@y.example\r\nSubject: Hi\r\n\r\nbody\r\nBcc: this is body text\r\n";
-        let stripped = String::from_utf8(strip_bcc(raw)).unwrap();
+        let stripped = String::from_utf8(strip_bcc(raw).unwrap()).unwrap();
         assert!(!stripped.contains("Bcc: a@y.example"), "{stripped}");
         assert!(!stripped.contains(" b@y.example"), "{stripped}");
         assert!(stripped.contains("From: <me@x.example>"), "{stripped}");
@@ -277,7 +290,13 @@ mod tests {
             text: "body".into(),
             ..Default::default()
         });
-        assert_eq!(strip_bcc(raw.as_bytes()), raw.as_bytes());
+        assert_eq!(strip_bcc(raw.as_bytes()).unwrap(), raw.as_bytes());
+    }
+
+    #[test]
+    fn strip_bcc_fails_closed_without_a_header_end() {
+        let err = strip_bcc(b"From: me@x.example\r\nBcc: secret@y.example").unwrap_err();
+        assert!(err.to_string().contains("header end"), "{err}");
     }
 
     #[test]

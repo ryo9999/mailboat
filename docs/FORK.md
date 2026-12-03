@@ -78,9 +78,6 @@ error message.
 
 ## Current limits
 
-- Several SMTP addresses per account, each with its own SMTP server and
-  password (the schema and UI support this; Gmail's Send-as list is the
-  model).
 - SMTP requires TLS. There is no plaintext or unverified-certificate option.
 - Gmail's `messages.insert` is used for the Sent copy with the existing
   `gmail.modify` scope. Verified on a real account (2026-12-03): Gmail kept

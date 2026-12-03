@@ -113,7 +113,7 @@ export function SmtpAccountRows({ account }: { account: Account }) {
       return;
     }
     setBusy("save");
-    unwrap(commands.smtpIdentitySave(built(), password.trim() || null))
+    unwrap(commands.smtpIdentitySave(built(), password || null))
       .then(() => {
         refresh();
         setEditingId(null);
@@ -134,7 +134,7 @@ export function SmtpAccountRows({ account }: { account: Account }) {
       return;
     }
     setBusy("test");
-    unwrap(commands.smtpIdentityTest(built(), password.trim() || null))
+    unwrap(commands.smtpIdentityTest(built(), password || null))
       .then(() => showToast({ message: "SMTP connection works" }))
       .catch((e: unknown) =>
         showToast({ tone: "error", message: `Couldn’t connect: ${errorText(e)}` }),
@@ -303,7 +303,7 @@ export function SmtpAccountRows({ account }: { account: Account }) {
           </Row>
           <Row
             label="Password"
-            description="Kept in the macOS Keychain, like your Google sign-in. Never in the database or logs."
+            description="Kept in the system keychain, like your Google sign-in. Never in the database or logs."
           >
             <input
               type="password"
@@ -312,7 +312,7 @@ export function SmtpAccountRows({ account }: { account: Account }) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className={INPUT}
-              placeholder={hasPassword ? "Saved in Keychain (leave empty to keep)" : "Required"}
+              placeholder={hasPassword ? "Saved in the keychain (leave empty to keep)" : "Required"}
             />
           </Row>
           <Row label="Save or test">
@@ -339,10 +339,19 @@ export function SmtpAccountRows({ account }: { account: Account }) {
                 <span className="tabular-nums">
                   {new Date(copy.createdAt).toLocaleString()} · {formatSize(copy.sizeBytes)}
                 </span>
-                <Button onClick={() => retry(copy.id)} disabled={copyBusy !== null}>
+                <Button
+                  onClick={() => retry(copy.id)}
+                  disabled={copyBusy !== null}
+                  label={`Retry the Gmail Sent copy from ${new Date(copy.createdAt).toLocaleString()}`}
+                >
                   {copyBusy === copy.id ? "Retrying…" : "Retry"}
                 </Button>
-                <Button danger onClick={() => discard(copy.id)} disabled={copyBusy !== null}>
+                <Button
+                  danger
+                  onClick={() => discard(copy.id)}
+                  disabled={copyBusy !== null}
+                  label={`Discard the Gmail Sent copy from ${new Date(copy.createdAt).toLocaleString()}`}
+                >
                   Discard
                 </Button>
               </div>
@@ -361,7 +370,7 @@ export function SmtpAccountRows({ account }: { account: Account }) {
         >
           <p>
             Mail from this address will go through Gmail again, which may not allow it. The password
-            is deleted from the Keychain. Any Gmail Sent copies still waiting stay available above.
+            is deleted from the keychain. Any Gmail Sent copies still waiting stay available above.
           </p>
         </ConfirmDialog>
       )}

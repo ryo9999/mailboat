@@ -2,15 +2,17 @@
 //! can be the From of a message sent from a Gmail account (Gmail's own
 //! "Send as" for third-party addresses ends in January 2027).
 //!
-//! One SMTP identity per account, for now. Its non-secret settings live in
-//! `smtp_identities`; its password lives in the OS keychain, like the
-//! account's Google refresh token, and is never written to the database,
-//! a log or an error message.
+//! Several SMTP identities per account, for now, each with its own
+//! non-secret settings in `smtp_identities`. Each password lives in the OS
+//! keychain, like the account's Google refresh token, and is never written
+//! to the database, a log or an error message.
 //!
 //! Sending is SMTP first, then `messages.insert` into Gmail's Sent label
-//! with the same message (minus the Bcc header, which SMTP must not hand
-//! to recipients). A failed insert is not a failed send: the message is
-//! kept in `pending_sent_copies` so only the copy can be retried.
+//! with the original raw message (including its Bcc header, which only the
+//! sender's Sent copy sees). The SMTP delivery is the same message without
+//! its Bcc header, so recipients can't see the Bcc addresses. A failed
+//! insert is not a failed send: the message is kept in
+//! `pending_sent_copies` so only the copy can be retried.
 
 pub mod send;
 pub mod store;

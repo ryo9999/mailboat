@@ -12,9 +12,10 @@ import { accelLabel, primaryKey } from "../../../shared/lib/platform";
 import { APP_NAME } from "../../../shared/lib/brand";
 
 /**
- * Settings → Signatures: each address's Gmail signature, shown as compose
+ * Settings → Signatures: each Gmail address's signature, shown as compose
  * shows it, with an editor. New mail and replies from that address use it
- * (in Gmail too).
+ * (in Gmail too). SMTP-only addresses have no Gmail signature and are left
+ * out: Gmail's sendAs API doesn't know them.
  */
 export function SignaturesSection({ accounts }: { accounts: Account[] }) {
   const identities = useIdentities().data ?? [];
@@ -54,7 +55,7 @@ export function SignaturesSection({ accounts }: { accounts: Account[] }) {
               </Row>
             )}
             {identities
-              .filter((i) => i.accountId === account.id)
+              .filter((i) => i.accountId === account.id && !i.viaSmtp)
               .map((identity) => (
                 <Row
                   key={identity.email}

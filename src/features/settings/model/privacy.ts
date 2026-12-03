@@ -101,7 +101,7 @@ export function leavesRows(
     {
       id: "smtp",
       where: "The SMTP servers for your addresses",
-      gets: "The messages you send from them, with their attachments and recipients.",
+      gets: "The messages you send from them, with their attachments and recipients, plus the user name and password you enter and this computer's name in the SMTP greeting.",
       when: smtpAddresses > 0 ? "When you send from one of those addresses." : "Never.",
       now:
         smtpAddresses > 0

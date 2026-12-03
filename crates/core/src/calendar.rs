@@ -496,6 +496,29 @@ pub async fn answer(
 
 /// Sends the organizer the standard calendar reply, from the address the
 /// invitation went to (an alias, maybe), with its "Send mail as" name.
+/// The address a calendar reply is sent from. Gmail's own API accepts the
+/// account's primary address and its Gmail aliases, not an SMTP-only one,
+/// so an SMTP identity is skipped here unless it is the primary (which
+/// Gmail also accepts). The primary or the first Gmail identity is the
+/// fallback.
+fn answer_identity<'a>(
+    mine: &'a [identities::Identity],
+    you: Option<&str>,
+) -> Option<&'a identities::Identity> {
+    let gmail: Vec<&identities::Identity> = mine
+        .iter()
+        .filter(|identity| !identity.via_smtp || identity.is_primary)
+        .collect();
+    you.and_then(|you| {
+        gmail
+            .iter()
+            .copied()
+            .find(|identity| identity.email.eq_ignore_ascii_case(you))
+    })
+    .or_else(|| gmail.iter().copied().find(|identity| identity.is_primary))
+    .or_else(|| gmail.first().copied())
+}
+
 async fn reply_by_email(
     db: &Db,
     gmail: &GmailClient,
@@ -513,12 +536,7 @@ async fn reply_by_email(
         .into_iter()
         .filter(|i| i.account_id == account)
         .collect();
-    let me = invite
-        .you
-        .as_deref()
-        .and_then(|you| mine.iter().find(|i| i.email.eq_ignore_ascii_case(you)))
-        .or_else(|| mine.iter().find(|i| i.is_primary))
-        .or(mine.first())
+    let me = answer_identity(&mine, invite.you.as_deref())
         .ok_or_else(|| CoreError::NotFound("no address to answer from".into()))?;
     let (verb, line) = match answer {
         Answer::Yes => ("Accepted", "has accepted this invitation."),
@@ -591,6 +609,46 @@ mod tests {
             })
         );
         assert_eq!(rfc3339(1_792_519_200_000), "2026-10-20T18:00:00Z");
+    }
+
+    #[test]
+    fn rsvp_uses_a_gmail_address_not_an_smtp_only_one() {
+        let id = |email: &str, primary: bool, smtp: bool| identities::Identity {
+            account_id: crate::model::AccountId(1),
+            email: email.into(),
+            name: None,
+            is_primary: primary,
+            is_default: primary,
+            signature: None,
+            via_smtp: smtp,
+        };
+        let mine = vec![
+            id("me@x.example", true, false),
+            id("alias@x.example", false, false),
+            id("custom@example.com", false, true),
+        ];
+        // The invited SMTP-only address falls back to the primary.
+        assert_eq!(
+            answer_identity(&mine, Some("custom@example.com"))
+                .unwrap()
+                .email,
+            "me@x.example"
+        );
+        // A Gmail alias is still used when it was the invited address.
+        assert_eq!(
+            answer_identity(&mine, Some("alias@x.example"))
+                .unwrap()
+                .email,
+            "alias@x.example"
+        );
+        // A primary address that also has an SMTP identity is still Gmail's.
+        let primary_smtp = vec![id("me@x.example", true, true)];
+        assert_eq!(
+            answer_identity(&primary_smtp, Some("me@x.example"))
+                .unwrap()
+                .email,
+            "me@x.example"
+        );
     }
 
     #[test]
