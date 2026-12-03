@@ -58,10 +58,12 @@ impl Encryption {
     }
 }
 
-/// One account's custom From and the SMTP server that sends it.
+/// One custom From and the SMTP server that sends it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SmtpIdentity {
+    /// The row's id; 0 in a new address's form.
+    pub id: i64,
     pub account_id: AccountId,
     /// The display name in From, if any.
     pub from_name: Option<String>,
@@ -160,17 +162,26 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-/// What Settings → Accounts shows for one account: its SMTP identity, if
-/// any, and whether a password is in the keychain (never the password).
+/// One SMTP address as Settings → Accounts shows it, and whether its
+/// password is in the keychain (never the password itself).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct SmtpSettings {
-    pub identity: Option<SmtpIdentity>,
+pub struct SmtpIdentityView {
+    pub identity: SmtpIdentity,
     pub has_password: bool,
 }
 
-/// The keychain entry holding one account's SMTP password.
-pub fn password_key(account: AccountId) -> String {
+/// The keychain entry holding one identity's SMTP password. `identity:` keeps
+/// it apart from the old `smtp-password:<account id>` key, whose number
+/// could equal an identity's id.
+pub fn password_key(identity_id: i64) -> String {
+    format!("smtp-password:identity:{identity_id}")
+}
+
+/// Where a database from before multiple identities kept the account's one
+/// password. Read as a fallback for the account's first identity, until its
+/// settings are saved again.
+pub fn legacy_password_key(account: AccountId) -> String {
     format!("smtp-password:{}", account.0)
 }
 
@@ -180,6 +191,7 @@ mod tests {
 
     fn identity() -> SmtpIdentity {
         SmtpIdentity {
+            id: 1,
             account_id: AccountId(7),
             from_name: Some("Me".into()),
             from_email: "me@custom.example".into(),
@@ -223,9 +235,12 @@ mod tests {
     }
 
     #[test]
-    fn the_keychain_key_is_per_account_and_names_no_address() {
-        assert_eq!(password_key(AccountId(7)), "smtp-password:7");
-        assert_ne!(password_key(AccountId(7)), password_key(AccountId(8)));
-        assert!(!password_key(AccountId(7)).contains('@'));
+    fn the_keychain_key_is_per_identity_and_names_no_address() {
+        assert_eq!(password_key(1), "smtp-password:identity:1");
+        assert_ne!(password_key(1), password_key(2));
+        assert!(!password_key(1).contains('@'));
+        assert_eq!(legacy_password_key(AccountId(7)), "smtp-password:7");
+        // The old account key and a new identity key never collide.
+        assert_ne!(password_key(7), legacy_password_key(AccountId(7)));
     }
 }

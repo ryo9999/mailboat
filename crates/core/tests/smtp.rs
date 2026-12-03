@@ -32,6 +32,7 @@ fn add_account(db: &Db, sub: &str) -> AccountId {
 
 fn smtp_identity(account: AccountId, email: &str) -> SmtpIdentity {
     SmtpIdentity {
+        id: 0,
         account_id: account,
         from_name: Some("Me".into()),
         from_email: email.into(),
@@ -92,6 +93,23 @@ fn the_smtp_identity_is_another_from_with_a_mark() {
     assert_eq!(mine[1].email, "me@custom.example");
     assert!(mine[1].via_smtp && !mine[1].is_primary);
     assert!(identities::owns(&db.conn(), account, "me@custom.example").unwrap());
+}
+
+#[test]
+fn several_smtp_identities_are_several_froms() {
+    let db = Db::open_in_memory().unwrap();
+    let account = add_account(&db, "a");
+    store::save(&db.conn(), &smtp_identity(account, "one@custom.example")).unwrap();
+    store::save(&db.conn(), &smtp_identity(account, "two@custom.example")).unwrap();
+    let list = identities::list(&db.conn()).unwrap();
+    let mine: Vec<_> = list.iter().filter(|i| i.account_id == account).collect();
+    assert_eq!(mine.len(), 3, "{mine:?}");
+    assert_eq!(mine[0].email, "a@x.example");
+    assert_eq!(mine[1].email, "one@custom.example");
+    assert_eq!(mine[2].email, "two@custom.example");
+    assert!(mine[1].via_smtp && mine[2].via_smtp);
+    assert!(identities::owns(&db.conn(), account, "one@custom.example").unwrap());
+    assert!(identities::owns(&db.conn(), account, "two@custom.example").unwrap());
 }
 
 #[test]

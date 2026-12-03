@@ -31,7 +31,7 @@ use mail_core::saved_searches::{
 };
 use mail_core::settings::{self, AppSettings};
 use mail_core::smtp::store::PendingSent;
-use mail_core::smtp::{self, Credentials as SmtpCredentials, SmtpIdentity, SmtpSettings};
+use mail_core::smtp::{self, Credentials as SmtpCredentials, SmtpIdentity, SmtpIdentityView};
 use mail_core::sync::{load_older, open_body, OLDER_BATCH};
 use mail_core::templates::{self, Template, TemplateInput};
 use mail_core::vacation::{self, AccountVacation, VacationSettings, VacationState};
@@ -1185,71 +1185,101 @@ pub fn identities_list(state: State<'_, AppState>) -> CmdResult<Vec<Identity>> {
     Ok(identities::list(&state.db.conn())?)
 }
 
-/// One account's SMTP identity (if set) and whether its password is in the
-/// keychain. The password itself never crosses IPC.
+/// Every SMTP address an account has, and whether each one's password is in
+/// the keychain. The password itself never crosses IPC.
 #[tauri::command]
 #[specta::specta]
-pub fn smtp_settings_get(
+pub fn smtp_identities_list(
     state: State<'_, AppState>,
     account_id: AccountId,
-) -> CmdResult<SmtpSettings> {
-    let identity = smtp::store::get(&state.db.conn(), account_id)?;
-    let has_password = state
-        .secrets
-        .get(&smtp::password_key(account_id))?
-        .is_some_and(|password| !password.is_empty());
-    Ok(SmtpSettings {
-        identity,
-        has_password,
-    })
+) -> CmdResult<Vec<SmtpIdentityView>> {
+    let identities = smtp::store::list(&state.db.conn(), account_id)?;
+    let mut out = Vec::with_capacity(identities.len());
+    for identity in identities {
+        let has_password = smtp_password(&state, &identity)?.is_some();
+        out.push(SmtpIdentityView {
+            identity,
+            has_password,
+        });
+    }
+    Ok(out)
 }
 
-/// Saves an account's SMTP identity. A `password` replaces the keychain
-/// entry; when it is absent, the existing one is kept (and is required).
+/// Saves a new SMTP address (id 0) or changes one by id. A `password`
+/// replaces the keychain entry; when it is absent, the existing one is kept
+/// (and is required).
 #[tauri::command]
 #[specta::specta]
-pub fn smtp_settings_save(
+pub fn smtp_identity_save(
     app: AppHandle,
     state: State<'_, AppState>,
     identity: SmtpIdentity,
     password: Option<String>,
-) -> CmdResult<SmtpSettings> {
+) -> CmdResult<SmtpIdentityView> {
     let identity = identity.normalized();
     identity.validate()?;
-    let key = smtp::password_key(identity.account_id);
-    match password
+    let given = password
         .map(|p| p.trim().to_string())
-        .filter(|p| !p.is_empty())
-    {
-        Some(password) => state.secrets.set(&key, &password)?,
-        None if state.secrets.get(&key)?.is_none() => {
-            return Err(CoreError::Invalid("The SMTP password is required.".into()).into())
-        }
-        None => {}
+        .filter(|p| !p.is_empty());
+    if given.is_none() && (identity.id == 0 || smtp_password(&state, &identity)?.is_none()) {
+        return Err(CoreError::Invalid("The SMTP password is required.".into()).into());
     }
+    let first_before = smtp::store::first_id(&state.db.conn(), identity.account_id)?;
     let saved = smtp::store::save(&state.db.conn(), &identity)?;
+    if let Some(password) = given {
+        if let Err(e) = state.secrets.set(&smtp::password_key(saved.id), &password) {
+            // A new row whose password couldn't be stored would otherwise
+            // be saved with no way for the form to name it again.
+            if identity.id == 0 {
+                let _ = smtp::store::delete(&state.db.conn(), saved.account_id, saved.id);
+            }
+            return Err(e.into());
+        }
+        // The old single-identity key is no longer needed once its
+        // identity has a password under its own id.
+        let legacy_first = first_before == Some(saved.id) || first_before.is_none();
+        if legacy_first {
+            let _ = state
+                .secrets
+                .delete(&smtp::legacy_password_key(saved.account_id));
+        }
+    }
     let _ = IdentitiesChangedEvent {
         account_id: saved.account_id,
     }
     .emit(&app);
-    Ok(SmtpSettings {
-        identity: Some(saved),
+    Ok(SmtpIdentityView {
+        identity: saved,
+        // A password was given, or one was already there (checked above).
         has_password: true,
     })
 }
 
-/// Removes an account's SMTP identity and its keychain password. Sending
-/// falls back to Gmail.
+/// Removes one SMTP address and its keychain password. Sending from that
+/// address falls back to Gmail (which may not allow it).
 #[tauri::command]
 #[specta::specta]
-pub fn smtp_settings_delete(
+pub fn smtp_identity_delete(
     app: AppHandle,
     state: State<'_, AppState>,
     account_id: AccountId,
+    id: i64,
 ) -> CmdResult<()> {
-    smtp::store::delete(&state.db.conn(), account_id)?;
-    state.secrets.delete(&smtp::password_key(account_id))?;
-    let _ = IdentitiesChangedEvent { account_id }.emit(&app);
+    let (identity, was_first) = {
+        let conn = state.db.conn();
+        (
+            smtp::store::get(&conn, account_id, id)?,
+            smtp::store::first_id(&conn, account_id)? == Some(id),
+        )
+    };
+    smtp::store::delete(&state.db.conn(), account_id, id)?;
+    state.secrets.delete(&smtp::password_key(id))?;
+    if was_first {
+        let _ = state.secrets.delete(&smtp::legacy_password_key(account_id));
+    }
+    if identity.is_some() {
+        let _ = IdentitiesChangedEvent { account_id }.emit(&app);
+    }
     Ok(())
 }
 
@@ -1257,7 +1287,7 @@ pub fn smtp_settings_delete(
 /// `password` is the form's unsaved value; empty uses the keychain's.
 #[tauri::command]
 #[specta::specta]
-pub async fn smtp_test(
+pub async fn smtp_identity_test(
     state: State<'_, AppState>,
     identity: SmtpIdentity,
     password: Option<String>,
@@ -1269,11 +1299,9 @@ pub async fn smtp_test(
         .filter(|p| !p.is_empty())
     {
         Some(password) => password,
-        None => state
-            .secrets
-            .get(&smtp::password_key(identity.account_id))?
-            .filter(|p| !p.is_empty())
+        None if identity.id != 0 => smtp_password(&state, &identity)?
             .ok_or_else(|| CoreError::Smtp("The SMTP password is required.".into()))?,
+        None => return Err(CoreError::Smtp("The SMTP password is required.".into()).into()),
     };
     smtp::send::test_connection(&SmtpCredentials { identity, password }).await?;
     Ok(())
@@ -1599,14 +1627,36 @@ fn smtp_credentials(
     let Some(identity) = smtp::store::for_email(&state.db.conn(), account, from_email)? else {
         return Ok(None);
     };
-    let password = state
-        .secrets
-        .get(&smtp::password_key(account))?
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| {
-            CoreError::Smtp("The SMTP password is missing. Set it in Settings → Accounts.".into())
-        })?;
+    let password = smtp_password(state, &identity)?.ok_or_else(|| {
+        CoreError::Smtp("The SMTP password is missing. Set it in Settings → Accounts.".into())
+    })?;
     Ok(Some(SmtpCredentials { identity, password }))
+}
+
+/// One identity's keychain password. The account's first identity, which a
+/// database from before multiple addresses had, falls back to the old
+/// `smtp-password:<account id>` entry until its settings are saved again.
+fn smtp_password(state: &AppState, identity: &SmtpIdentity) -> mail_core::Result<Option<String>> {
+    if identity.id != 0 {
+        if let Some(password) = state
+            .secrets
+            .get(&smtp::password_key(identity.id))?
+            .filter(|p| !p.is_empty())
+        {
+            return Ok(Some(password));
+        }
+    }
+    let first = {
+        let conn = state.db.conn();
+        smtp::store::first_id(&conn, identity.account_id)?
+    };
+    if first != Some(identity.id) {
+        return Ok(None);
+    }
+    Ok(state
+        .secrets
+        .get(&smtp::legacy_password_key(identity.account_id))?
+        .filter(|p| !p.is_empty()))
 }
 
 /// Saves a message being written as a Gmail draft (creating it the first

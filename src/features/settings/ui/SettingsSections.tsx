@@ -196,13 +196,16 @@ export function PrivacySection({
   onSelect: (section: SettingsSectionId) => void;
 }) {
   const settings = useAppSettings().data;
+  const identities = useIdentities().data ?? [];
   if (!settings) return null;
+  const smtpAddresses = identities.filter((identity) => identity.viaSmtp).length;
   return (
     <>
       <Group title="Leaves this computer">
         {leavesRows(
           settings,
           accounts.map((a) => a.id),
+          smtpAddresses,
         ).map((r) => (
           <Row
             key={r.id}

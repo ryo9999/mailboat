@@ -601,9 +601,9 @@ CREATE TABLE IF NOT EXISTS saved_searches (
 
 /// External SMTP identities (`crate::smtp`): one per account for now, so
 /// a custom-domain From can be sent through the owner's own submission
-/// server while the message is still copied into Gmail's Sent. The
-/// password is not here: it lives in the OS keychain under
-/// `smtp-password:<account id>`.
+/// server while the message is still copied into Gmail's Sent. It began
+/// with one identity per account; `MIGRATION_V31` gives each identity its
+/// own row and id.
 pub const MIGRATION_V30: &str = r#"
 CREATE TABLE IF NOT EXISTS smtp_identities (
   account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
@@ -624,4 +624,34 @@ CREATE TABLE IF NOT EXISTS pending_sent_copies (
   raw BLOB NOT NULL,
   created_at INTEGER NOT NULL
 );
+"#;
+
+/// Several SMTP identities per account, one per custom-domain address, as
+/// Gmail's own "Send mail as" list works. Each row has an id, which also
+/// names its keychain entry (`smtp-password:<id>`). The one row an older
+/// database had keeps its settings; its password, under the old
+/// `smtp-password:<account id>` key, is read as a fallback for the first
+/// identity until it is saved again.
+pub const MIGRATION_V31: &str = r#"
+CREATE TABLE smtp_identities_v31 (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  from_name TEXT,
+  from_email TEXT NOT NULL COLLATE NOCASE,
+  reply_to TEXT,
+  host TEXT NOT NULL,
+  port INTEGER NOT NULL,
+  encryption TEXT NOT NULL,
+  username TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (account_id, from_email)
+);
+
+INSERT INTO smtp_identities_v31
+  (account_id, from_name, from_email, reply_to, host, port, encryption, username, updated_at)
+SELECT account_id, from_name, from_email, reply_to, host, port, encryption, username, updated_at
+FROM smtp_identities;
+
+DROP TABLE smtp_identities;
+ALTER TABLE smtp_identities_v31 RENAME TO smtp_identities;
 "#;

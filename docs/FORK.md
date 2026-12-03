@@ -5,10 +5,9 @@ based on the upstream `main` branch. It is not an official Mailboat release.
 
 ## What this fork changes
 
-- **Custom-domain From over SMTP.** One SMTP identity per account sends
-  through the owner's own submission server, then inserts the same message
-  into Gmail's Sent (and its thread, when replying). The SMTP password is in
-  the macOS Keychain.
+- **Custom-domain From over SMTP.** Each Gmail account can have several
+  SMTP addresses, each with its own custom-domain From and SMTP server, as
+  Gmail's Send-as list works.
 - **A separate bundle ID** (`com.ryo9999.mailboat-fork`), so its data,
   Keychain entries and logs don't collide with the official app.
 - **No upstream updater.** `plugins.updater.endpoints` is empty. An official
@@ -70,14 +69,18 @@ Never commit:
 - an SMTP password,
 - an AI API key.
 
-The SMTP password is stored under the Keychain entry
-`smtp-password:<account id>` with the service name from `brand.json`
-(`com.ryo9999.mailboat-fork`). It is never written to SQLite, the sync log
-or an error message.
+Each SMTP address's password is stored under the Keychain entry
+`smtp-password:identity:<identity id>` with the service name from
+`brand.json` (`com.ryo9999.mailboat-fork`). An older single address's
+`smtp-password:<account id>` entry is read as a fallback for the account's
+first address. Passwords are never written to SQLite, the sync log or an
+error message.
 
 ## Current limits
 
-- One SMTP identity per account (the schema allows more later).
+- Several SMTP addresses per account, each with its own SMTP server and
+  password (the schema and UI support this; Gmail's Send-as list is the
+  model).
 - SMTP requires TLS. There is no plaintext or unverified-certificate option.
 - Gmail's `messages.insert` is used for the Sent copy with the existing
   `gmail.modify` scope. Verified on a real account (2026-12-03): Gmail kept

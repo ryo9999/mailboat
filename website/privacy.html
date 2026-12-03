@@ -166,6 +166,10 @@
           password.
         </li>
         <li>
+          SMTP passwords you enter are kept in the same keychain, never in the app's database or
+          logs.
+        </li>
+        <li>
           Everything Mailboat asks Google for goes over HTTPS. Email is cleaned and shown with
           scripts turned off.
         </li>
@@ -242,10 +246,10 @@
           when you click Track package or View order, which open that page in your browser.
         </li>
         <li>
-          <strong>SMTP sending.</strong> If you set up SMTP in Settings → Accounts, messages you
-          send go through the SMTP server you configure, as in any mail app, and its operator
-          receives them. Mailboat then inserts a copy into Gmail's Sent. Without SMTP, sending goes
-          through Gmail as before.
+          <strong>SMTP sending.</strong> If you set up one or more SMTP addresses in Settings →
+          Accounts, messages you send from them go through the SMTP server each address uses, as in
+          any mail app, and its operator receives them. Mailboat then inserts a copy into Gmail's
+          Sent. Without SMTP, sending goes through Gmail as before.
         </li>
         <li>
           <strong>Updates.</strong> This fork doesn't check for updates. New versions come from the

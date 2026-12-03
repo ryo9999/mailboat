@@ -86,6 +86,7 @@ async fn start_server() -> (u16, tokio::task::JoinHandle<Received>) {
 async fn smtp_delivery_has_every_recipient_and_no_bcc_header() {
     let (port, server) = start_server().await;
     let identity = SmtpIdentity {
+        id: 1,
         account_id: AccountId(1),
         from_name: Some("Me".into()),
         from_email: "me@custom.example".into(),
@@ -157,6 +158,7 @@ async fn a_dropped_connection_is_an_error_not_a_retry() {
         .build();
     let envelope = envelope(
         &SmtpIdentity {
+            id: 1,
             account_id: AccountId(1),
             from_name: None,
             from_email: "me@custom.example".into(),

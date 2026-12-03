@@ -636,7 +636,7 @@ export const BEHAVIORS: Behavior[] = [
         file: TOKENS_RS,
         item: "pub fn remove_account(",
         exact:
-          "pub fn remove_account(db:&crate::db::Db,secrets:&dyn SecretStore,account:crate::model::AccountId,images_dir:&std::path::Path,)->Result<()>{let sub=crate::db::accounts::google_sub(&db.conn(),account)?;crate::mail::prefetch::remove_account_images(images_dir,account)?;secrets.delete(&refresh_token_key(&sub))?;secrets.delete(&crate::smtp::password_key(account))?;crate::db::accounts::remove(&db.conn(),account)}",
+          "pub fn remove_account(db:&crate::db::Db,secrets:&dyn SecretStore,account:crate::model::AccountId,images_dir:&std::path::Path,)->Result<()>{let sub=crate::db::accounts::google_sub(&db.conn(),account)?;let smtp_keys:Vec<String>=crate::smtp::store::list(&db.conn(),account)?.into_iter().map(|identity|crate::smtp::password_key(identity.id)).collect();crate::mail::prefetch::remove_account_images(images_dir,account)?;secrets.delete(&refresh_token_key(&sub))?;for key in smtp_keys{secrets.delete(&key)?;}secrets.delete(&crate::smtp::legacy_password_key(account))?;crate::db::accounts::remove(&db.conn(),account)}",
       },
       // Whole: which accounts ask Google to end access is decided here.
       {

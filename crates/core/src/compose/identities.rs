@@ -78,9 +78,10 @@ pub fn list(conn: &Connection) -> Result<Vec<Identity>> {
                 via_smtp: false,
             });
         }
-        // The fork's custom-domain identity is another From. If Gmail also
-        // lists that address, sending from it still goes through SMTP.
-        if let Some(smtp) = crate::smtp::store::get(conn, account.id)? {
+        // The fork's custom-domain identities are more From choices. If
+        // Gmail also lists one of those addresses, sending from it still
+        // goes through SMTP.
+        for smtp in crate::smtp::store::list(conn, account.id)? {
             match mine
                 .iter_mut()
                 .find(|i| i.email.eq_ignore_ascii_case(&smtp.from_email))

@@ -190,6 +190,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
         (28, schema::MIGRATION_V28),
         (29, schema::MIGRATION_V29),
         (30, schema::MIGRATION_V30),
+        (31, schema::MIGRATION_V31),
     ];
     for (version, sql) in steps {
         if current < *version {
@@ -289,7 +290,7 @@ mod tests {
         let versions: i64 = conn
             .query_row("SELECT COUNT(*) FROM schema_migrations", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(versions, 30);
+        assert_eq!(versions, 31);
         // Migration 22's columns, with Gmail's defaults.
         conn.execute("INSERT INTO accounts (id, google_sub, email, color, oauth_client, created_at) VALUES (1, 's', 'a@example.com', '#5b8def', 'default', 0)", []).unwrap();
         conn.execute("INSERT INTO labels (account_id, gmail_label_id, name, kind) VALUES (1, 'L', 'L', 'user')", []).unwrap();
@@ -312,6 +313,58 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    /// `MIGRATION_V31` on a database that has V30's single SMTP identity:
+    /// the row keeps its settings and gets an id, and the address column
+    /// compares without case.
+    #[test]
+    fn upgrading_to_several_smtp_addresses_keeps_the_one_row() {
+        let db = Db::open_in_memory().unwrap();
+        let conn = db.conn();
+        conn.execute("INSERT INTO accounts (id, google_sub, email, color, oauth_client, created_at) VALUES (1, 's', 'a@example.com', '#5b8def', 'default', 0)", []).unwrap();
+        conn.execute_batch("DROP TABLE smtp_identities").unwrap();
+        conn.execute_batch(schema::MIGRATION_V30).unwrap();
+        conn.execute(
+            "INSERT INTO smtp_identities
+               (account_id, from_name, from_email, reply_to, host, port, encryption,
+                username, updated_at)
+             VALUES (1, 'Me', 'me@custom.example', NULL, 'smtp.custom.example', 465,
+                     'implicit', 'me', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(schema::MIGRATION_V31).unwrap();
+        let (id, email, name): (i64, String, Option<String>) = conn
+            .query_row(
+                "SELECT id, from_email, from_name FROM smtp_identities",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert!(id > 0);
+        assert_eq!(email, "me@custom.example");
+        assert_eq!(name.as_deref(), Some("Me"));
+        // The address is unique for the account without regard to case.
+        let duplicate = conn.execute(
+            "INSERT INTO smtp_identities
+               (account_id, from_email, host, port, encryption, username, updated_at)
+             VALUES (1, 'ME@CUSTOM.EXAMPLE', 'smtp2.example', 587, 'starttls', 'me', 2)",
+            [],
+        );
+        assert!(duplicate.is_err());
+        // Another address is another row.
+        conn.execute(
+            "INSERT INTO smtp_identities
+               (account_id, from_email, host, port, encryption, username, updated_at)
+             VALUES (1, 'two@custom.example', 'smtp2.example', 587, 'starttls', 'me', 2)",
+            [],
+        )
+        .unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM smtp_identities", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
     }
 
     /// `MIGRATION_V19` on a database from before it: access granted to

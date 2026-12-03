@@ -189,6 +189,7 @@ mod tests {
 
     fn identity() -> SmtpIdentity {
         SmtpIdentity {
+            id: 1,
             account_id: crate::model::AccountId(1),
             from_name: Some("Me".into()),
             from_email: "me@custom.example".into(),

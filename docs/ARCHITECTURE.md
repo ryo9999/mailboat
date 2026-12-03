@@ -319,9 +319,10 @@ fresh one; small parts come with the message and have no ID at all.
   waits on Google. Aliases awaiting verification are left out; an account
   never fetched still offers its own address. Sending checks that From
   belongs to the account.
-- **SMTP From (fork, `crate::smtp`):** an account may have one
-  `smtp_identities` row: a custom-domain From and the SMTP submission
-  server that sends it. When a message's From matches that address,
+- **SMTP From (fork, `crate::smtp`):** an account may have several
+  `smtp_identities` rows: each a custom-domain From and the SMTP submission
+  server that sends it, like Gmail's own Send-as list. When a message's From
+  matches one address,
   `compose::send_with_files_via` sends the RFC 5322 message through
   `lettre` with TLS required and the platform certificate store, envelope
   from the identity, and envelope recipients from To+Cc+Bcc. The Bcc
@@ -330,9 +331,11 @@ fresh one; small parts come with the message and have no ID at all.
   `messages.insert`, `labelIds: ["SENT"]` and the thread when it replies in
   the same account. A successful send whose insert fails is still a
   success: the raw message is kept in `pending_sent_copies` and only the
-  insert can be retried. The password is in the keychain under
-  `smtp-password:<account id>`, never in the database or a log. Without an
-  SMTP identity, sending stays Gmail's `messages.send`.
+  insert can be retried. Each password is in the keychain under
+  `smtp-password:identity:<identity id>`, never in the database or a log;
+  an older single identity's `smtp-password:<account id>` entry is read as
+  a fallback for the account's first identity. Without an SMTP identity,
+  sending stays Gmail's `messages.send`.
 - **Reply-To:** sync now asks for the header (`messages.reply_to_json`).
   Mail cached before that has NULL there; replying fetches that one
   message's headers (5 units) and remembers them.

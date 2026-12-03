@@ -49,7 +49,7 @@ export const keys = {
   original: (id: MessageId) => ["original", id] as const,
   identities: ["identities"] as const,
   contacts: ["contacts"] as const,
-  smtpSettings: (account: AccountId) => ["smtpSettings", account] as const,
+  smtpIdentities: (account: AccountId) => ["smtpIdentities", account] as const,
   pendingSent: (account: AccountId) => ["pendingSent", account] as const,
   outsideRule: (account: AccountId) => ["contacts", "outside", account] as const,
   hiddenContacts: ["contacts", "hidden"] as const,
@@ -241,11 +241,11 @@ export function useIdentities() {
   });
 }
 
-/** One account's SMTP identity and whether a password is stored. */
-export function useSmtpSettings(account: AccountId) {
+/** Every SMTP address an account has, and whether each password is stored. */
+export function useSmtpIdentities(account: AccountId) {
   return useQuery({
-    queryKey: keys.smtpSettings(account),
-    queryFn: () => unwrap(commands.smtpSettingsGet(account)),
+    queryKey: keys.smtpIdentities(account),
+    queryFn: () => unwrap(commands.smtpIdentitiesList(account)),
     enabled: IS_TAURI,
   });
 }

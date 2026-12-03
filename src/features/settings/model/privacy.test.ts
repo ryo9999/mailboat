@@ -32,18 +32,29 @@ function settings(over: Partial<AppSettings> = {}): AppSettings {
 }
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
-const row = (s: AppSettings, id: string, accounts = 2) =>
-  leavesRows(s, ids(accounts)).find((r) => r.id === id)!;
+const row = (s: AppSettings, id: string, accounts = 2, smtp = 0) =>
+  leavesRows(s, ids(accounts), smtp).find((r) => r.id === id)!;
 
 describe("what leaves the computer", () => {
-  it("lists the five places, in order", () => {
+  it("lists the six places, in order", () => {
     expect(leavesRows(settings(), ids(2)).map((r) => r.id)).toEqual([
       "google",
+      "smtp",
       "images",
       "updates",
       "cloudAi",
       "aiApps",
     ]);
+  });
+
+  it("lists SMTP only once an address is set up", () => {
+    expect(row(settings(), "smtp").when).toBe("Never.");
+    expect(row(settings(), "smtp").now).toBe("No SMTP addresses are set up.");
+    const one = row(settings(), "smtp", 2, 1);
+    expect(one.when).toBe("When you send from one of those addresses.");
+    expect(one.now).toBe("1 SMTP address set up.");
+    const two = row(settings(), "smtp", 2, 2);
+    expect(two.now).toBe("2 SMTP addresses set up.");
   });
 
   it("says nothing goes to a cloud model when everything runs on the Mac", () => {
@@ -157,6 +168,7 @@ describe("what leaves the computer", () => {
     const where = Object.fromEntries(leavesRows(settings(), ids(1)).map((r) => [r.id, r.section]));
     expect(where).toEqual({
       google: "accounts",
+      smtp: "accounts",
       images: "viewing",
       updates: "general",
       cloudAi: "ai",
@@ -169,6 +181,12 @@ describe("what stays on the computer", () => {
   it("says how long saved summaries stay, and what the switch changes", () => {
     expect(STAYS_ON_THIS_COMPUTER).toContain(
       "Saved summaries stay until they are written again, cleared, or removed with their conversation or by an update, or until you quit if you turn off Keep saved summaries.",
+    );
+  });
+
+  it("says SMTP passwords stay in the keychain", () => {
+    expect(STAYS_ON_THIS_COMPUTER).toContain(
+      "SMTP passwords, kept in the system keychain and never in a file.",
     );
   });
 

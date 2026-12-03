@@ -212,25 +212,26 @@ export const commands = {
 	 */
 	identitiesList: () => typedError<Identity[], AppError>(__TAURI_INVOKE("identities_list")),
 	/**
-	 *  One account's SMTP identity (if set) and whether its password is in the
-	 *  keychain. The password itself never crosses IPC.
+	 *  Every SMTP address an account has, and whether each one's password is in
+	 *  the keychain. The password itself never crosses IPC.
 	 */
-	smtpSettingsGet: (accountId: AccountId) => typedError<SmtpSettings, AppError>(__TAURI_INVOKE("smtp_settings_get", { accountId })),
+	smtpIdentitiesList: (accountId: AccountId) => typedError<SmtpIdentityView[], AppError>(__TAURI_INVOKE("smtp_identities_list", { accountId })),
 	/**
-	 *  Saves an account's SMTP identity. A `password` replaces the keychain
-	 *  entry; when it is absent, the existing one is kept (and is required).
+	 *  Saves a new SMTP address (id 0) or changes one by id. A `password`
+	 *  replaces the keychain entry; when it is absent, the existing one is kept
+	 *  (and is required).
 	 */
-	smtpSettingsSave: (identity: SmtpIdentity, password: string | null) => typedError<SmtpSettings, AppError>(__TAURI_INVOKE("smtp_settings_save", { identity, password })),
+	smtpIdentitySave: (identity: SmtpIdentity, password: string | null) => typedError<SmtpIdentityView, AppError>(__TAURI_INVOKE("smtp_identity_save", { identity, password })),
 	/**
-	 *  Removes an account's SMTP identity and its keychain password. Sending
-	 *  falls back to Gmail.
+	 *  Removes one SMTP address and its keychain password. Sending from that
+	 *  address falls back to Gmail (which may not allow it).
 	 */
-	smtpSettingsDelete: (accountId: AccountId) => typedError<null, AppError>(__TAURI_INVOKE("smtp_settings_delete", { accountId })),
+	smtpIdentityDelete: (accountId: AccountId, id: number) => typedError<null, AppError>(__TAURI_INVOKE("smtp_identity_delete", { accountId, id })),
 	/**
 	 *  Opens a TLS connection, signs in and runs NOOP, without sending mail.
 	 *  `password` is the form's unsaved value; empty uses the keychain's.
 	 */
-	smtpTest: (identity: SmtpIdentity, password: string | null) => typedError<null, AppError>(__TAURI_INVOKE("smtp_test", { identity, password })),
+	smtpIdentityTest: (identity: SmtpIdentity, password: string | null) => typedError<null, AppError>(__TAURI_INVOKE("smtp_identity_test", { identity, password })),
 	/**  SMTP-sent messages Gmail hasn't taken into Sent yet, newest first. */
 	pendingSentList: (accountId: AccountId) => typedError<PendingSent[], AppError>(__TAURI_INVOKE("pending_sent_list", { accountId })),
 	/**
@@ -2034,8 +2035,10 @@ export type SizeLimit = {
 	bytes: number,
 };
 
-/**  One account's custom From and the SMTP server that sends it. */
+/**  One custom From and the SMTP server that sends it. */
 export type SmtpIdentity = {
+	/**  The row's id; 0 in a new address's form. */
+	id: number,
 	accountId: AccountId,
 	/**  The display name in From, if any. */
 	fromName: string | null,
@@ -2054,11 +2057,11 @@ export type SmtpIdentity = {
 };
 
 /**
- *  What Settings → Accounts shows for one account: its SMTP identity, if
- *  any, and whether a password is in the keychain (never the password).
+ *  One SMTP address as Settings → Accounts shows it, and whether its
+ *  password is in the keychain (never the password itself).
  */
-export type SmtpSettings = {
-	identity: SmtpIdentity | null,
+export type SmtpIdentityView = {
+	identity: SmtpIdentity,
 	hasPassword: boolean,
 };
 

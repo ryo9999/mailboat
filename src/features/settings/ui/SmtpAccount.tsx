@@ -1,5 +1,5 @@
-//! Settings → Accounts: one account's SMTP identity (a custom-domain From
-//! sent through the owner's own server), its connection test, and the
+//! Settings → Accounts: an account's SMTP addresses (a custom-domain From
+//! each, sent through its own SMTP server), their connection tests, and the
 //! Gmail Sent copies still waiting for an insert.
 
 import { useState } from "react";
@@ -9,10 +9,11 @@ import {
   type Account,
   type Encryption,
   type SmtpIdentity,
+  type SmtpIdentityView,
 } from "../../../platform/tauri/bindings";
 import { unwrap } from "../../../platform/tauri/ipc";
 import { showToast } from "../../../shared/lib/toast";
-import { keys, usePendingSent, useSmtpSettings } from "../../../shared/lib/queries";
+import { keys, usePendingSent, useSmtpIdentities } from "../../../shared/lib/queries";
 import { ConfirmDialog } from "../../../shared/ui/ConfirmDialog";
 import { formatSize } from "../../reader/model/attachments";
 import { Button, Row, Segmented } from "./controls";
@@ -48,33 +49,43 @@ function errorText(e: unknown): string {
 
 export function SmtpAccountRows({ account }: { account: Account }) {
   const qc = useQueryClient();
-  const settings = useSmtpSettings(account.id);
+  const identities = useSmtpIdentities(account.id);
   const pending = usePendingSent(account.id);
-  const identity = settings.data?.identity ?? null;
-  const hasPassword = settings.data?.hasPassword ?? false;
-  const [editing, setEditing] = useState(false);
-  const [form, setForm] = useState<Form>(() => formFor(identity, account));
+  const views = identities.data ?? [];
+  /** Which address's form is open; 0 is a new one. */
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [form, setForm] = useState<Form>(() => formFor(null, account));
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
-  const [copyBusy, setCopyBusy] = useState<number | null>(null);
-  const [removing, setRemoving] = useState(false);
+  const [removing, setRemoving] = useState<SmtpIdentityView | null>(null);
   const [removeError, setRemoveError] = useState<string | null>(null);
+  const [copyBusy, setCopyBusy] = useState<number | null>(null);
+
+  const editing = views.find((view) => view.identity.id === editingId);
+  const hasPassword = editing?.hasPassword ?? false;
 
   const refresh = () => {
-    void qc.invalidateQueries({ queryKey: keys.smtpSettings(account.id) });
+    void qc.invalidateQueries({ queryKey: keys.smtpIdentities(account.id) });
     void qc.invalidateQueries({ queryKey: keys.identities });
     void qc.invalidateQueries({ queryKey: keys.pendingSent(account.id) });
   };
 
-  const start = () => {
-    setForm(formFor(identity, account));
+  const startNew = () => {
+    setForm(formFor(null, account));
     setPassword("");
-    setEditing(true);
+    setEditingId(0);
+  };
+
+  const startEdit = (view: SmtpIdentityView) => {
+    setForm(formFor(view.identity, account));
+    setPassword("");
+    setEditingId(view.identity.id);
   };
 
   const update = (change: Partial<Form>) => setForm((f) => ({ ...f, ...change }));
 
   const built = (): SmtpIdentity => ({
+    id: editingId ?? 0,
     accountId: account.id,
     fromName: form.fromName.trim() || null,
     fromEmail: form.fromEmail.trim(),
@@ -95,15 +106,18 @@ export function SmtpAccountRows({ account }: { account: Account }) {
 
   const save = () => {
     if (!complete()) {
-      showToast({ tone: "error", message: "Fill in the From address, server and user name." });
+      showToast({
+        tone: "error",
+        message: "Fill in the From address, server and user name.",
+      });
       return;
     }
     setBusy("save");
-    unwrap(commands.smtpSettingsSave(built(), password.trim() || null))
+    unwrap(commands.smtpIdentitySave(built(), password.trim() || null))
       .then(() => {
         refresh();
-        setEditing(false);
-        showToast({ message: "SMTP settings saved" });
+        setEditingId(null);
+        showToast({ message: "SMTP address saved" });
       })
       .catch((e: unknown) =>
         showToast({ tone: "error", message: `Couldn’t save: ${errorText(e)}` }),
@@ -113,11 +127,14 @@ export function SmtpAccountRows({ account }: { account: Account }) {
 
   const test = () => {
     if (!complete()) {
-      showToast({ tone: "error", message: "Fill in the From address, server and user name." });
+      showToast({
+        tone: "error",
+        message: "Fill in the From address, server and user name.",
+      });
       return;
     }
     setBusy("test");
-    unwrap(commands.smtpTest(built(), password.trim() || null))
+    unwrap(commands.smtpIdentityTest(built(), password.trim() || null))
       .then(() => showToast({ message: "SMTP connection works" }))
       .catch((e: unknown) =>
         showToast({ tone: "error", message: `Couldn’t connect: ${errorText(e)}` }),
@@ -126,13 +143,14 @@ export function SmtpAccountRows({ account }: { account: Account }) {
   };
 
   const remove = () => {
+    if (!removing) return;
     setRemoveError(null);
-    unwrap(commands.smtpSettingsDelete(account.id))
+    unwrap(commands.smtpIdentityDelete(account.id, removing.identity.id))
       .then(() => {
         refresh();
-        setRemoving(false);
-        setEditing(false);
-        showToast({ message: "SMTP settings removed" });
+        if (editingId === removing.identity.id) setEditingId(null);
+        setRemoving(null);
+        showToast({ message: "SMTP address removed" });
       })
       .catch((e: unknown) => setRemoveError(errorText(e)));
   };
@@ -169,23 +187,37 @@ export function SmtpAccountRows({ account }: { account: Account }) {
     <>
       <Row
         label="SMTP sending"
-        description={
-          identity ? (
-            <>
-              Sends as <span className="text-content/70">{identity.fromEmail}</span> through{" "}
-              {identity.host}:{identity.port}, then copies the message into Gmail’s Sent.
-            </>
-          ) : (
-            "Send as your own domain through your SMTP server, with a copy in Gmail’s Sent."
-          )
-        }
+        description="Send from your own addresses through their SMTP servers, with a copy in Gmail’s Sent. Each address can use its own server."
       >
-        <Button onClick={start} disabled={settings.isLoading}>
-          {identity ? "Edit…" : "Set up…"}
+        <Button onClick={startNew} disabled={identities.isLoading || editingId !== null}>
+          Add address…
         </Button>
       </Row>
-      {editing && (
+      {views.map((view) => (
+        <Row
+          key={view.identity.id}
+          label={view.identity.fromEmail}
+          description={
+            <>
+              {view.identity.host}:{view.identity.port} ·{" "}
+              {view.identity.encryption === "implicitTls" ? "TLS" : "STARTTLS"}
+              {!view.hasPassword && <span className="text-warn"> · password missing</span>}
+            </>
+          }
+        >
+          <Button onClick={() => startEdit(view)} disabled={editingId !== null || busy !== null}>
+            Edit…
+          </Button>
+          <Button danger onClick={() => setRemoving(view)} disabled={busy !== null}>
+            Remove…
+          </Button>
+        </Row>
+      ))}
+      {editingId !== null && (
         <>
+          <div className="border-b border-content/5 px-4 py-2 text-[12px] font-medium text-content/70">
+            {editingId === 0 ? "New SMTP address" : `Edit ${editing?.identity.fromEmail ?? ""}`}
+          </div>
           <Row label="From name" description="The display name in From, if any.">
             <input
               type="text"
@@ -290,18 +322,13 @@ export function SmtpAccountRows({ account }: { account: Account }) {
             <Button onClick={test} disabled={busy !== null}>
               {busy === "test" ? "Testing…" : "Test connection"}
             </Button>
-            <Button onClick={() => setEditing(false)} disabled={busy !== null}>
+            <Button onClick={() => setEditingId(null)} disabled={busy !== null}>
               Cancel
             </Button>
-            {identity && (
-              <Button danger onClick={() => setRemoving(true)} disabled={busy !== null}>
-                Remove…
-              </Button>
-            )}
           </Row>
         </>
       )}
-      {!editing && (pending.data?.length ?? 0) > 0 && (
+      {!editingId && (pending.data?.length ?? 0) > 0 && (
         <Row
           label="Gmail Sent copies waiting"
           description="These messages were sent through SMTP, but Gmail didn’t save its copy. Nothing is sent again: Retry only inserts the copy."
@@ -325,16 +352,16 @@ export function SmtpAccountRows({ account }: { account: Account }) {
       )}
       {removing && (
         <ConfirmDialog
-          title="Remove SMTP settings?"
+          title={`Remove ${removing.identity.fromEmail}?`}
           confirmLabel="Remove"
           danger
           error={removeError}
           onConfirm={remove}
-          onCancel={() => setRemoving(false)}
+          onCancel={() => setRemoving(null)}
         >
           <p>
-            Mail will be sent through Gmail again. The password is deleted from the Keychain. Any
-            Gmail Sent copies still waiting stay available above.
+            Mail from this address will go through Gmail again, which may not allow it. The password
+            is deleted from the Keychain. Any Gmail Sent copies still waiting stay available above.
           </p>
         </ConfirmDialog>
       )}
